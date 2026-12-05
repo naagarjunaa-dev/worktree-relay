@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -40,6 +41,19 @@ class SupervisorPort(Protocol):
     async def cgroup_status(self, attempt_id: str) -> CgroupStatus: ...
 
     async def kill_cgroup(self, attempt_id: str, timeout_ms: int = 3000) -> KillCgroupReceipt: ...
+
+    def run_sandboxed_stream(
+        self,
+        *,
+        attempt_id: str,
+        worktree_path: Path,
+        network_mode: str,
+        read_only: bool,
+        cmd: list[str],
+        env: dict[str, str] | None = None,
+        use_pty: bool = False,
+        secret_values: list[str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]: ...
 
 
 class SupervisorRpcError(RuntimeError):
@@ -114,3 +128,69 @@ class UnixSupervisorClient:
             surviving_pids=[int(p) for p in res.get("surviving_pids", [])],
             method=str(res.get("method", "unknown")),
         )
+
+    async def run_sandboxed_stream(
+        self,
+        *,
+        attempt_id: str,
+        worktree_path: Path,
+        network_mode: str,
+        read_only: bool,
+        cmd: list[str],
+        env: dict[str, str] | None = None,
+        use_pty: bool = False,
+        secret_values: list[str] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        self._req_id += 1
+        req_id = self._req_id
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "run_sandboxed",
+                "params": {
+                    "attempt_id": attempt_id,
+                    "worktree_path": str(worktree_path),
+                    "network_mode": network_mode,
+                    "read_only": read_only,
+                    "cmd": cmd,
+                    "env": env or {},
+                    "use_pty": use_pty,
+                    "secret_values": secret_values or [],
+                    "stream_output": True,
+                    "wait": False,
+                },
+            }
+        )
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(self.socket_path))
+        except OSError as exc:
+            raise SupervisorRpcError(
+                f"failed to connect to supervisor socket {self.socket_path}: {exc}"
+            ) from exc
+
+        try:
+            writer.write(payload.encode("utf-8") + b"\n")
+            await writer.drain()
+            while True:
+                line = await reader.readline()
+                if not line:
+                    break
+                msg = json.loads(line.decode("utf-8"))
+                if msg.get("id") == req_id:
+                    if msg.get("error") is not None:
+                        err = msg["error"]
+                        raise SupervisorRpcError(
+                            f"supervisor run_sandboxed error {err.get('code')}: {err.get('message')}"
+                        )
+                    yield {"type": "started", **dict(msg["result"])}
+                    continue
+                method = msg.get("method")
+                if method == "attempt.output":
+                    yield {"type": "output", **dict(msg["params"])}
+                elif method == "attempt.exited":
+                    yield {"type": "exited", **dict(msg["params"])}
+                    break
+        finally:
+            writer.close()
+            await writer.wait_closed()
