@@ -1,0 +1,23 @@
+# Worktree Relay repository policy
+policy_profile = "standard" # "standard" | "local_only"
+allowed_accounts = []
+free_first = true
+metered_allowance_usd = 0.0
+auto_fallback = false
+
+[roles]
+# Intentionally unset by default; configure per developer or per run
+# plan = { runtime = "antigravity", model = "gemini-2.5-pro", account = "work-agy" }
+# implement = { runtime = "claude", model = "claude-sonnet-4-6", account = "work-claude" }
+# verify = { runtime = "codex", model = "gpt-5-codex", account = "work-codex" }
+# review = { runtime = "command-code", model = "default", account = "work-cmd" }
+# fallback = { runtime = "local-model", model = "qwen3.5:4b", account = "local-endpoint" }
+
+[checks]
+commands = [
+  "cargo test --manifest-path supervisor-rs/Cargo.toml",
+  "uv --project relay-py run pytest",
+]
+
+[skills]
+paths = [".agents/skills", "~/.agents/skills"]

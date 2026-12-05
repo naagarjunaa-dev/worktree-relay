@@ -1,0 +1,29 @@
+[project]
+name = "relay-py"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Naagarjunaa" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "anthropic>=2.17.0",
+    "fastapi>=0.165.1",
+    "google-antigravity>=0.1.24",
+    "google-genai>=3.7.0",
+    "httpx>=0.29.0",
+    "openai>=3.63.0",
+    "pydantic>=2.14.4",
+    "pywebpush>=2.5.0",
+    "pyyaml>=6.0.4",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+relay-py = "relay_py:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
