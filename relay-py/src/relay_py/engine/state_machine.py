@@ -25,13 +25,20 @@ INTERRUPTION_OR_TERMINAL_STATES = frozenset(
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "DRAFT": frozenset({"PLANNING", "AWAITING_PLAN_APPROVAL", "FAILED", "PAUSED_MANUAL"}),
     "PLANNING": frozenset(
-        {"AWAITING_PLAN_APPROVAL", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
+        {
+            "PLANNING",
+            "AWAITING_PLAN_APPROVAL",
+            "PAUSED_QUOTA",
+            "PAUSED_MANUAL",
+            "BLOCKED_POLICY",
+            "FAILED",
+        }
     ),
     "AWAITING_PLAN_APPROVAL": frozenset(
-        {"PLANNING", "IMPLEMENTING", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
+        {"PLANNING", "IMPLEMENTING", "VERIFYING", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
     ),
     "IMPLEMENTING": frozenset(
-        {"VERIFYING", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
+        {"IMPLEMENTING", "VERIFYING", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
     ),
     "VERIFYING": frozenset(
         {
@@ -46,6 +53,7 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     ),
     "REVIEWING": frozenset(
         {
+            "PLANNING",
             "REVIEWING",
             "READY_FOR_PR",
             "IMPLEMENTING",
@@ -55,7 +63,9 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
             "FAILED",
         }
     ),
-    "READY_FOR_PR": frozenset({"COMPLETED", "IMPLEMENTING", "PAUSED_MANUAL", "FAILED"}),
+    "READY_FOR_PR": frozenset(
+        {"PLANNING", "COMPLETED", "IMPLEMENTING", "PAUSED_MANUAL", "FAILED"}
+    ),
     "PAUSED_QUOTA": frozenset({"PLANNING", "IMPLEMENTING", "VERIFYING", "REVIEWING", "FAILED"}),
     "PAUSED_MANUAL": frozenset({"PLANNING", "IMPLEMENTING", "VERIFYING", "REVIEWING", "FAILED"}),
     "BLOCKED_POLICY": frozenset(
@@ -207,7 +217,9 @@ class JobStateMachine:
         await self._assert_single_writer_clear(job)
         self._assert_transition_allowed(job.status, stage)
 
-        if stage == "IMPLEMENTING":
+        if stage == "IMPLEMENTING" or (
+            stage == "VERIFYING" and job.status == "AWAITING_PLAN_APPROVAL"
+        ):
             await self._assert_plan_approved(job)
         if stage == "REVIEWING":
             await self._assert_snapshot_check_fresh(job)

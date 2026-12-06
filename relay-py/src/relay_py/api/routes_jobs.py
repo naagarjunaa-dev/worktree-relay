@@ -25,7 +25,7 @@ from relay_py.api.deps import (
 )
 from relay_py.db.repository import DeviceRecord
 from relay_py.engine.handoff import generate_handoff_md, generate_pr_evidence_md
-from relay_py.engine.worktree import compute_snapshot_sha, create_worktree
+from relay_py.engine.worktree import compute_snapshot_sha, create_worktree, unified_diff
 from relay_py.routing.policy import resolve_policy
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -80,7 +80,16 @@ async def list_jobs(
     _device: Annotated[DeviceRecord, Depends(get_acting_device)],
 ) -> dict[str, Any]:
     jobs = await container.repo.list_jobs()
-    return {"jobs": [asdict(j) for j in jobs]}
+    serialized: list[dict[str, Any]] = []
+    for j in jobs:
+        item = asdict(j)
+        plan_approved = False
+        if j.active_plan_revision_id:
+            plan = await container.repo.get_plan_revision(j.active_plan_revision_id)
+            plan_approved = plan.approved_at is not None
+        item["plan_approved"] = plan_approved
+        serialized.append(item)
+    return {"jobs": serialized}
 
 
 @router.get("/{job_id}")
@@ -152,6 +161,25 @@ async def approve_plan(
     )
 
 
+def _require_control(
+    device: DeviceRecord, run_override: dict[str, Any] | None = None
+) -> None:
+    if "control" not in device.permissions:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Device {device.device_id} lacks 'control' permission",
+        )
+    if (
+        run_override
+        and any(k in run_override for k in ("roles", "allowed_accounts", "metered_allowance_usd"))
+        and "switch_account" not in device.permissions
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Device {device.device_id} lacks 'switch_account' permission",
+        )
+
+
 @router.post("/{job_id}/run")
 async def run_stage(
     job_id: str,
@@ -160,11 +188,7 @@ async def run_stage(
     device: Annotated[DeviceRecord, Depends(get_acting_device)],
     idempotency_key: Annotated[str, Depends(require_idempotency_key)],
 ) -> dict[str, Any]:
-    if "control" not in device.permissions:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Device {device.device_id} lacks 'control' permission",
-        )
+    _require_control(device, body.run_override)
 
     async def _action() -> dict[str, Any]:
         updated_job = await container.orchestrator.run_stage(
@@ -193,11 +217,7 @@ async def run_checks(
     device: Annotated[DeviceRecord, Depends(get_acting_device)],
     idempotency_key: Annotated[str, Depends(require_idempotency_key)],
 ) -> dict[str, Any]:
-    if "control" not in device.permissions:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Device {device.device_id} lacks 'control' permission",
-        )
+    _require_control(device, body.run_override)
 
     async def _action() -> dict[str, Any]:
         updated_job, summary = await container.orchestrator.run_checks(
@@ -230,11 +250,7 @@ async def transition_job(
     device: Annotated[DeviceRecord, Depends(get_acting_device)],
     idempotency_key: Annotated[str, Depends(require_idempotency_key)],
 ) -> dict[str, Any]:
-    if "control" not in device.permissions:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Device {device.device_id} lacks 'control' permission",
-        )
+    _require_control(device)
 
     async def _action() -> dict[str, Any]:
         updated_job = await container.state_machine.transition_to_review_or_pr(
@@ -265,11 +281,7 @@ async def stop_job(
     device: Annotated[DeviceRecord, Depends(get_acting_device)],
     idempotency_key: Annotated[str, Depends(require_idempotency_key)],
 ) -> dict[str, Any]:
-    if "control" not in device.permissions:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Device {device.device_id} lacks 'control' permission",
-        )
+    _require_control(device)
 
     async def _action() -> dict[str, Any]:
         updated_job = await container.orchestrator.stop_job(
@@ -283,6 +295,31 @@ async def stop_job(
         device_id=device.device_id,
         action=_action,
     )
+
+
+@router.get("/{job_id}/diff")
+async def get_job_diff(
+    job_id: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    _device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    job = await container.repo.get_job(job_id)
+    wt_path = Path(job.worktree_path)
+    if not wt_path.is_dir():
+        return {
+            "job_id": job_id,
+            "base_commit": job.base_commit,
+            "current_snapshot_sha": None,
+            "diff": "",
+        }
+    diff_text = await asyncio.to_thread(unified_diff, wt_path, job.base_commit)
+    snapshot_sha = await asyncio.to_thread(compute_snapshot_sha, wt_path)
+    return {
+        "job_id": job_id,
+        "base_commit": job.base_commit,
+        "current_snapshot_sha": snapshot_sha,
+        "diff": diff_text,
+    }
 
 
 @router.get("/{job_id}/handoff", response_class=PlainTextResponse)

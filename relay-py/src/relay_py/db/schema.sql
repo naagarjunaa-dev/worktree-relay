@@ -100,3 +100,31 @@ CREATE INDEX IF NOT EXISTS idx_plan_revisions_job_ver ON plan_revisions(job_id, 
 CREATE INDEX IF NOT EXISTS idx_attempts_job_started ON attempts(job_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_check_results_job_created ON check_results(job_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_job_created ON events(job_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS chat_threads (
+    thread_id TEXT PRIMARY KEY,
+    project_path TEXT NOT NULL,
+    job_id TEXT NOT NULL UNIQUE REFERENCES jobs(job_id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    workflow_name TEXT,
+    preferred_runtime TEXT,
+    preferred_model TEXT,
+    preferred_account TEXT,
+    active_node_id TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES chat_threads(thread_id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    content_md TEXT NOT NULL,
+    attempt_id TEXT REFERENCES attempts(attempt_id) ON DELETE SET NULL,
+    matched_skills_json TEXT NOT NULL DEFAULT '[]',
+    snapshot_sha TEXT,
+    node_id TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_threads_project ON chat_threads(project_path, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, created_at ASC);

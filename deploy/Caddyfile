@@ -1,0 +1,8 @@
+# Bind strictly to the WireGuard virtual IP (never 0.0.0.0)
+https://10.100.0.1 {
+    tls internal
+    reverse_proxy 127.0.0.1:8000 {
+        flush_interval -1
+        header_up X-Forwarded-For {remote_host}
+    }
+}

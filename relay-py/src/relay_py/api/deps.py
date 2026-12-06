@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from typing import Annotated, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -14,6 +14,10 @@ from relay_py.engine.orchestrator import EventBus, JobOrchestrator
 from relay_py.engine.state_machine import JobStateMachine
 from relay_py.engine.supervisor_client import SupervisorPort
 from relay_py.routing.proxy import LoopbackCredentialProxy
+
+if TYPE_CHECKING:
+    from relay_py.api.push import PushService
+    from relay_py.api.routes_devices import PendingPairing
 
 LOCAL_DESKTOP_DEVICE_ID = "local-desktop"
 
@@ -28,6 +32,8 @@ class AppContainer:
     adapters: dict[str, ProviderAdapter]
     event_bus: EventBus
     orchestrator: JobOrchestrator
+    push_service: PushService
+    pending_pairings: dict[str, PendingPairing] = field(default_factory=dict)
 
 
 def get_container(request: Request) -> AppContainer:
@@ -50,6 +56,10 @@ async def get_acting_device(
     container: Annotated[AppContainer, Depends(get_container)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> DeviceRecord:
+    client_host = request.client.host if request.client else ""
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    effective_ip = forwarded_for.split(",")[0].strip() if forwarded_for else client_host
+
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -69,10 +79,18 @@ async def get_acting_device(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Device {device.device_id} has been revoked",
             )
+        if (
+            effective_ip not in {"127.0.0.1", "::1", "testclient", ""}
+            and device.wireguard_ip not in {"127.0.0.1", "::1"}
+            and effective_ip != device.wireguard_ip
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Source IP {effective_ip} does not match paired WireGuard IP",
+            )
         return device
 
-    client_host = request.client.host if request.client else ""
-    if client_host in {"127.0.0.1", "::1", "testclient"}:
+    if effective_ip in {"127.0.0.1", "::1", "testclient"}:
         device = await container.repo.get_device(LOCAL_DESKTOP_DEVICE_ID)
         if device.revoked_at is not None:
             raise HTTPException(

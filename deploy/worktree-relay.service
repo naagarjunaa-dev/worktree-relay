@@ -1,0 +1,17 @@
+[Unit]
+Description=Worktree Relay Control Plane (FastAPI + PWA)
+After=worktree-supervisor.service network.target
+Requires=worktree-supervisor.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/worktree-relay/relay-py
+Environment=WORKTREE_RELAY_HOST=127.0.0.1
+Environment=WORKTREE_RELAY_PORT=8000
+Environment=WORKTREE_RELAY_SOCK=%t/worktree-relay.sock
+ExecStart=%h/projects/worktree-relay/relay-py/.venv/bin/relay-py --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

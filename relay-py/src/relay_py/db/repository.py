@@ -100,6 +100,33 @@ class EventRecord:
     created_at: str
 
 
+@dataclass(frozen=True)
+class ChatThreadRecord:
+    thread_id: str
+    project_path: str
+    job_id: str
+    title: str
+    workflow_name: str | None
+    preferred_runtime: str | None
+    preferred_model: str | None
+    preferred_account: str | None
+    active_node_id: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
+class ChatMessageRecord:
+    message_id: str
+    thread_id: str
+    role: str
+    content_md: str
+    attempt_id: str | None
+    matched_skills: list[dict[str, Any]]
+    snapshot_sha: str | None
+    node_id: str | None
+    created_at: str
+
+
 def _row_to_job(row: aiosqlite.Row) -> JobRecord:
     return JobRecord(
         job_id=row["job_id"],
@@ -245,6 +272,38 @@ class RelayRepository:
             push_subscription=json.loads(push_raw) if push_raw else None,
             revoked_at=row["revoked_at"],
         )
+
+    async def list_devices(self) -> list[DeviceRecord]:
+        async with self.conn.execute("SELECT * FROM devices ORDER BY device_id ASC") as cur:
+            rows = await cur.fetchall()
+        results: list[DeviceRecord] = []
+        for row in rows:
+            push_raw = row["push_subscription_json"]
+            results.append(
+                DeviceRecord(
+                    device_id=row["device_id"],
+                    name=row["name"],
+                    token_hash=row["token_hash"],
+                    wireguard_ip=row["wireguard_ip"],
+                    permissions=json.loads(row["permissions_json"]),
+                    push_subscription=json.loads(push_raw) if push_raw else None,
+                    revoked_at=row["revoked_at"],
+                )
+            )
+        return results
+
+    async def update_device_push_subscription(
+        self, device_id: str, push_subscription: dict[str, Any] | None
+    ) -> DeviceRecord:
+        push_json = json.dumps(push_subscription) if push_subscription is not None else None
+        cur = await self.conn.execute(
+            "UPDATE devices SET push_subscription_json = ? WHERE device_id = ?",
+            (push_json, device_id),
+        )
+        if cur.rowcount == 0:
+            raise NotFoundError(f"device not found: {device_id}")
+        await self.conn.commit()
+        return await self.get_device(device_id)
 
     async def create_job(
         self,
@@ -665,6 +724,205 @@ class RelayRepository:
             (key, device_id, json.dumps(response), now),
         )
         await self.conn.commit()
+
+    async def create_chat_thread(
+        self,
+        *,
+        thread_id: str,
+        project_path: str,
+        job_id: str,
+        title: str,
+        workflow_name: str | None = "feature",
+        preferred_runtime: str | None = None,
+        preferred_model: str | None = None,
+        preferred_account: str | None = None,
+        active_node_id: str | None = None,
+    ) -> ChatThreadRecord:
+        now = utc_now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO chat_threads (
+                thread_id, project_path, job_id, title, workflow_name,
+                preferred_runtime, preferred_model, preferred_account, active_node_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                thread_id,
+                project_path,
+                job_id,
+                title,
+                workflow_name,
+                preferred_runtime,
+                preferred_model,
+                preferred_account,
+                active_node_id,
+                now,
+            ),
+        )
+        await self.conn.commit()
+        return await self.get_chat_thread(thread_id)
+
+    async def get_chat_thread(self, thread_id: str) -> ChatThreadRecord:
+        async with self.conn.execute(
+            "SELECT * FROM chat_threads WHERE thread_id = ?",
+            (thread_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise NotFoundError(f"chat_thread not found: {thread_id}")
+        return ChatThreadRecord(
+            thread_id=row["thread_id"],
+            project_path=row["project_path"],
+            job_id=row["job_id"],
+            title=row["title"],
+            workflow_name=row["workflow_name"],
+            preferred_runtime=row["preferred_runtime"],
+            preferred_model=row["preferred_model"],
+            preferred_account=row["preferred_account"],
+            active_node_id=row["active_node_id"],
+            created_at=row["created_at"],
+        )
+
+    async def get_chat_thread_by_job(self, job_id: str) -> ChatThreadRecord | None:
+        async with self.conn.execute(
+            "SELECT thread_id FROM chat_threads WHERE job_id = ?",
+            (job_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        return await self.get_chat_thread(row["thread_id"]) if row is not None else None
+
+    async def list_chat_threads(self, project_path: str | None = None) -> list[ChatThreadRecord]:
+        if project_path is not None:
+            cur = await self.conn.execute(
+                "SELECT * FROM chat_threads WHERE project_path = ? ORDER BY created_at DESC",
+                (project_path,),
+            )
+        else:
+            cur = await self.conn.execute(
+                "SELECT * FROM chat_threads ORDER BY created_at DESC"
+            )
+        async with cur:
+            rows = await cur.fetchall()
+        return [
+            ChatThreadRecord(
+                thread_id=row["thread_id"],
+                project_path=row["project_path"],
+                job_id=row["job_id"],
+                title=row["title"],
+                workflow_name=row["workflow_name"],
+                preferred_runtime=row["preferred_runtime"],
+                preferred_model=row["preferred_model"],
+                preferred_account=row["preferred_account"],
+                active_node_id=row["active_node_id"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    async def update_chat_thread(
+        self,
+        thread_id: str,
+        *,
+        workflow_name: str | None = None,
+        clear_workflow: bool = False,
+        preferred_runtime: str | None = None,
+        preferred_model: str | None = None,
+        preferred_account: str | None = None,
+        active_node_id: str | None = None,
+        clear_active_node: bool = False,
+    ) -> ChatThreadRecord:
+        existing = await self.get_chat_thread(thread_id)
+        next_wf = None if clear_workflow else (workflow_name if workflow_name is not None else existing.workflow_name)
+        next_rt = preferred_runtime if preferred_runtime is not None else existing.preferred_runtime
+        next_md = preferred_model if preferred_model is not None else existing.preferred_model
+        next_ac = preferred_account if preferred_account is not None else existing.preferred_account
+        next_node = (
+            None
+            if clear_active_node
+            else (active_node_id if active_node_id is not None else existing.active_node_id)
+        )
+        await self.conn.execute(
+            """
+            UPDATE chat_threads
+            SET workflow_name = ?,
+                preferred_runtime = ?,
+                preferred_model = ?,
+                preferred_account = ?,
+                active_node_id = ?
+            WHERE thread_id = ?
+            """,
+            (next_wf, next_rt, next_md, next_ac, next_node, thread_id),
+        )
+        await self.conn.commit()
+        return await self.get_chat_thread(thread_id)
+
+    async def append_chat_message(
+        self,
+        *,
+        thread_id: str,
+        role: str,
+        content_md: str,
+        attempt_id: str | None = None,
+        matched_skills: list[dict[str, Any]] | None = None,
+        snapshot_sha: str | None = None,
+        node_id: str | None = None,
+        message_id: str | None = None,
+    ) -> ChatMessageRecord:
+        mid = message_id or f"msg_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        skills_list = matched_skills or []
+        await self.conn.execute(
+            """
+            INSERT INTO chat_messages (
+                message_id, thread_id, role, content_md, attempt_id,
+                matched_skills_json, snapshot_sha, node_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                mid,
+                thread_id,
+                role,
+                content_md,
+                attempt_id,
+                json.dumps(skills_list),
+                snapshot_sha,
+                node_id,
+                now,
+            ),
+        )
+        await self.conn.commit()
+        return ChatMessageRecord(
+            message_id=mid,
+            thread_id=thread_id,
+            role=role,
+            content_md=content_md,
+            attempt_id=attempt_id,
+            matched_skills=skills_list,
+            snapshot_sha=snapshot_sha,
+            node_id=node_id,
+            created_at=now,
+        )
+
+    async def list_chat_messages(self, thread_id: str) -> list[ChatMessageRecord]:
+        async with self.conn.execute(
+            "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC",
+            (thread_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            ChatMessageRecord(
+                message_id=row["message_id"],
+                thread_id=row["thread_id"],
+                role=row["role"],
+                content_md=row["content_md"],
+                attempt_id=row["attempt_id"],
+                matched_skills=json.loads(row["matched_skills_json"]),
+                snapshot_sha=row["snapshot_sha"],
+                node_id=row["node_id"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
     async def _raise_missing_or_version_conflict(
         self, job_id: str, expected_state_version: int

@@ -1,0 +1,12 @@
+[Unit]
+Description=Worktree Relay Rust Execution Supervisor
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/projects/worktree-relay/supervisor-rs/target/release/supervisor-rs --socket %t/worktree-relay.sock
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

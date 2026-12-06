@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,15 @@ from relay_py.adapters.base import (
     RateLimitError,
 )
 from relay_py.config import RelaySettings
-from relay_py.db.repository import JobRecord, RelayRepository
+from relay_py.db.repository import ChatThreadRecord, JobRecord, RelayRepository
 from relay_py.engine.checks import CheckRunSummary, run_job_checks
 from relay_py.engine.handoff import generate_handoff_md, generate_pr_evidence_md
-from relay_py.engine.skills import SkillPolicyError, evaluate_skills
+from relay_py.engine.projects import WorkflowDefinition, WorkflowNode, load_workflows
+from relay_py.engine.skills import (
+    SkillPolicyError,
+    evaluate_skills,
+    format_skills_prompt_section,
+)
 from relay_py.engine.state_machine import InvariantViolationError, JobStateMachine
 from relay_py.engine.supervisor_client import SupervisorPort
 from relay_py.routing.free_first import (
@@ -30,6 +36,15 @@ from relay_py.routing.free_first import (
 )
 from relay_py.routing.policy import ResolvedPolicy, resolve_policy
 from relay_py.routing.proxy import LoopbackCredentialProxy
+
+BUG_INTENT_RE = re.compile(
+    r"\b(bug|fix|broken|crash|error|fail|failing|regression|issue|typo|hotfix)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_bug_intent(text: str) -> bool:
+    return bool(BUG_INTENT_RE.search(text))
 
 
 @dataclass(frozen=True)
@@ -96,6 +111,7 @@ class JobOrchestrator:
         adapters: dict[str, ProviderAdapter],
         event_bus: EventBus | None = None,
         credential_resolver: CredentialResolver | None = None,
+        push_sender: Callable[[dict[str, str]], Awaitable[Any]] | None = None,
     ) -> None:
         self.settings = settings
         self.repo = repo
@@ -105,6 +121,7 @@ class JobOrchestrator:
         self.adapters = adapters
         self.event_bus = event_bus or EventBus()
         self.credential_resolver = credential_resolver or default_credential_resolver
+        self.push_sender = push_sender
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
 
     def handoff_path(self, job_id: str) -> Path:
@@ -255,7 +272,7 @@ class JobOrchestrator:
             adapters=self.adapters,
             user_approved_metered=user_approved_metered,
         )
-        return await self._execute_with_route(
+        updated_job, _, _ = await self._execute_with_route(
             job=job,
             stage=stage,
             prompt=prompt,
@@ -264,6 +281,7 @@ class JobOrchestrator:
             requested_skills=requested_skills,
             max_fallback_hops=4,
         )
+        return updated_job
 
     async def _execute_with_route(
         self,
@@ -275,7 +293,7 @@ class JobOrchestrator:
         route: SelectedRoute,
         requested_skills: list[str] | None,
         max_fallback_hops: int,
-    ) -> JobRecord:
+    ) -> tuple[JobRecord, str, list[dict[str, Any]]]:
         current_job = job
         current_route = route
         handoff_file = self.handoff_path(current_job.job_id)
@@ -303,6 +321,7 @@ class JobOrchestrator:
                 capability=matched_cap,
                 worktree_path=Path(current_job.worktree_path),
                 requested_skills=requested_skills,
+                prompt=prompt,
             )
             if not skill_eval.allowed:
                 await self._emit(
@@ -320,12 +339,18 @@ class JobOrchestrator:
                 )
                 raise SkillPolicyError(list(skill_eval.violations))
 
+            matched_skill_dicts = [
+                {"name": s.name, "sha256": s.sha256} for s in skill_eval.matched_skills
+            ]
             if skill_eval.matched_skills:
                 await self._emit(
                     job_id=current_job.job_id,
                     event_type="skills.resolved",
                     payload=skill_eval.to_event_payload(),
                 )
+
+            skills_context = format_skills_prompt_section(skill_eval.matched_skills)
+            enriched_prompt = f"{skills_context}\n\n{prompt}" if skills_context else prompt
 
             attempt_id = f"att_{uuid.uuid4().hex[:12]}"
             proxy_token: str | None = None
@@ -363,7 +388,7 @@ class JobOrchestrator:
                 attempt_id=attempt.attempt_id,
                 stage=stage,
                 worktree_path=Path(current_job.worktree_path),
-                prompt=prompt,
+                prompt=enriched_prompt,
                 model_id=current_route.model_id,
                 account_id=current_route.account_id,
                 policy_profile=policy.policy_profile,
@@ -398,12 +423,13 @@ class JobOrchestrator:
                     policy=policy,
                     adapters=self.adapters,
                     handoff_output_path=handoff_file,
+                    push_sender=self.push_sender,
                 )
                 current_job = await self.repo.get_job(current_job.job_id)
                 if outcome.auto_fell_back and outcome.next_route is not None:
                     current_route = outcome.next_route
                     continue
-                return current_job
+                return current_job, f"Paused ({exc.reason}); handoff saved.", matched_skill_dicts
             except Exception as exc:
                 await self.state_machine.finish_stage_attempt(
                     job_id=current_job.job_id,
@@ -441,7 +467,11 @@ class JobOrchestrator:
                     next_action="Review and approve active plan revision.",
                     output_path=handoff_file,
                 )
-                return current_job
+                if self.push_sender is not None:
+                    from relay_py.routing.free_first import build_generic_push_payload
+
+                    await self.push_sender(build_generic_push_payload(current_job.job_id))
+                return current_job, combined_text, matched_skill_dicts
 
             if stage == "IMPLEMENTING":
                 next_status = "VERIFYING" if policy.check_commands else "PAUSED_MANUAL"
@@ -457,7 +487,7 @@ class JobOrchestrator:
                     next_action="Run verification checks bound to current SNAPSHOT_SHA.",
                     output_path=handoff_file,
                 )
-                return current_job
+                return current_job, combined_text, matched_skill_dicts
 
             if stage == "VERIFYING":
                 if policy.check_commands:
@@ -479,7 +509,7 @@ class JobOrchestrator:
                     exit_reason=exit_reason,
                     new_job_status=next_status,
                 )
-                return current_job
+                return current_job, combined_text, matched_skill_dicts
 
             if stage == "REVIEWING":
                 current_job, _ = await self.state_machine.finish_stage_attempt(
@@ -493,9 +523,384 @@ class JobOrchestrator:
                     current_job.job_id,
                     output_dir=self.evidence_path(current_job.job_id).parent,
                 )
-                return current_job
+                return current_job, combined_text, matched_skill_dicts
 
-        return current_job
+        return current_job, f"{stage} completed.", []
+
+    async def _ensure_direct_plan_approval(
+        self,
+        *,
+        job_id: str,
+        device_id: str,
+        reason: str,
+    ) -> JobRecord:
+        job = await self.repo.get_job(job_id)
+        if job.active_plan_revision_id:
+            rev = await self.repo.get_plan_revision(job.active_plan_revision_id)
+            if rev.approved_at is not None:
+                return job
+        job, rev = await self.state_machine.submit_plan_revision(
+            job_id=job_id,
+            content_md=reason,
+            expected_state_version=job.state_version,
+        )
+        await self.state_machine.approve_plan(
+            job_id=job_id,
+            revision_id=rev.revision_id,
+            device_id=device_id,
+            expected_state_version=job.state_version,
+            idempotency_key=f"auto-approve-{rev.revision_id}",
+        )
+        return await self.repo.get_job(job_id)
+
+    async def send_chat_message(
+        self,
+        *,
+        thread_id: str,
+        prompt: str,
+        device_id: str,
+        expected_state_version: int,
+        runtime_override: str | None = None,
+        model_override: str | None = None,
+        account_override: str | None = None,
+        requested_skills: list[str] | None = None,
+        user_approved_metered: bool = False,
+    ) -> tuple[ChatThreadRecord, JobRecord]:
+        thread = await self.repo.get_chat_thread(thread_id)
+        job = await self.repo.get_job(thread.job_id)
+        if job.state_version != expected_state_version:
+            raise InvariantViolationError(
+                f"state_version mismatch for {job.job_id}: expected {expected_state_version}, got {job.state_version}"
+            )
+
+        await self.repo.append_chat_message(
+            thread_id=thread_id,
+            role="user",
+            content_md=prompt,
+        )
+
+        rt = runtime_override or thread.preferred_runtime
+        md = model_override or thread.preferred_model
+        ac = account_override or thread.preferred_account
+
+        if not thread.workflow_name:
+            return await self._run_direct_turn(
+                thread=thread,
+                job=job,
+                prompt=prompt,
+                device_id=device_id,
+                runtime=rt,
+                model=md,
+                account=ac,
+                requested_skills=requested_skills,
+                user_approved_metered=user_approved_metered,
+            )
+
+        wf_col = load_workflows(Path(thread.project_path))
+        wf = wf_col.workflows.get(thread.workflow_name)
+        if wf is None:
+            raise ValueError(f"workflow '{thread.workflow_name}' not found in project")
+
+        start_node = next((n for n in wf.nodes if n.type == "start"), None)
+        first_node = self._next_node(wf, start_node.id, "always") if start_node else None
+        if first_node is None:
+            raise ValueError(f"workflow '{wf.workflow_id}' has no executable start transition")
+
+        return await self._run_workflow_from_node(
+            thread=thread,
+            job=job,
+            wf=wf,
+            start_node=first_node,
+            prompt=prompt,
+            device_id=device_id,
+            runtime_override=rt,
+            model_override=md,
+            account_override=ac,
+            requested_skills=requested_skills,
+            user_approved_metered=user_approved_metered,
+        )
+
+    async def continue_thread_workflow(
+        self,
+        *,
+        thread_id: str,
+        device_id: str,
+        expected_state_version: int,
+        user_approved_metered: bool = False,
+    ) -> tuple[ChatThreadRecord, JobRecord]:
+        thread = await self.repo.get_chat_thread(thread_id)
+        job = await self.repo.get_job(thread.job_id)
+        if job.state_version != expected_state_version:
+            raise InvariantViolationError(
+                f"state_version mismatch for {job.job_id}: expected {expected_state_version}, got {job.state_version}"
+            )
+        if not thread.workflow_name or not thread.active_node_id:
+            return thread, job
+
+        wf = load_workflows(Path(thread.project_path)).workflows.get(thread.workflow_name)
+        if wf is None:
+            raise ValueError(f"workflow '{thread.workflow_name}' not found")
+        cur_node = next((n for n in wf.nodes if n.id == thread.active_node_id), None)
+        if cur_node is None:
+            return thread, job
+        next_node = (
+            self._next_node(wf, cur_node.id, "always")
+            if cur_node.type == "approval"
+            else cur_node
+        )
+        if next_node is None:
+            return thread, job
+
+        messages = await self.repo.list_chat_messages(thread_id)
+        last_user = next((m.content_md for m in reversed(messages) if m.role == "user"), "")
+        return await self._run_workflow_from_node(
+            thread=thread,
+            job=job,
+            wf=wf,
+            start_node=next_node,
+            prompt=last_user,
+            device_id=device_id,
+            runtime_override=thread.preferred_runtime,
+            model_override=thread.preferred_model,
+            account_override=thread.preferred_account,
+            requested_skills=None,
+            user_approved_metered=user_approved_metered,
+        )
+
+    async def _run_direct_turn(
+        self,
+        *,
+        thread: ChatThreadRecord,
+        job: JobRecord,
+        prompt: str,
+        device_id: str,
+        runtime: str | None,
+        model: str | None,
+        account: str | None,
+        requested_skills: list[str] | None,
+        user_approved_metered: bool,
+    ) -> tuple[ChatThreadRecord, JobRecord]:
+        job = await self._ensure_direct_plan_approval(
+            job_id=job.job_id,
+            device_id=device_id,
+            reason=f"Direct mode fix authorized by {device_id}: {prompt[:160]}",
+        )
+        run_override: dict[str, Any] = {}
+        if runtime and model and account:
+            run_override["roles"] = {
+                "implement": {"runtime": runtime, "model": model, "account": account}
+            }
+        policy = resolve_policy(
+            repo_path=job.repo_path,
+            personal_config_path=self.settings.personal_config_path,
+            run_override=run_override or None,
+        )
+        route = await select_route(
+            stage="IMPLEMENTING",
+            policy=policy,
+            adapters=self.adapters,
+            user_approved_metered=user_approved_metered,
+        )
+        job, output_text, skills = await self._execute_with_route(
+            job=job,
+            stage="IMPLEMENTING",
+            prompt=prompt,
+            policy=policy,
+            route=route,
+            requested_skills=requested_skills,
+            max_fallback_hops=4,
+        )
+        from relay_py.engine.worktree import compute_snapshot_sha
+
+        snap = await asyncio.to_thread(compute_snapshot_sha, Path(job.worktree_path))
+        await self.repo.append_chat_message(
+            thread_id=thread.thread_id,
+            role="assistant",
+            content_md=output_text,
+            matched_skills=skills,
+            snapshot_sha=snap,
+            node_id="direct",
+        )
+        updated_thread = await self.repo.update_chat_thread(
+            thread.thread_id, clear_active_node=True
+        )
+        return updated_thread, job
+
+    async def _run_workflow_from_node(
+        self,
+        *,
+        thread: ChatThreadRecord,
+        job: JobRecord,
+        wf: WorkflowDefinition,
+        start_node: WorkflowNode,
+        prompt: str,
+        device_id: str,
+        runtime_override: str | None,
+        model_override: str | None,
+        account_override: str | None,
+        requested_skills: list[str] | None,
+        user_approved_metered: bool,
+    ) -> tuple[ChatThreadRecord, JobRecord]:
+        from relay_py.engine.worktree import compute_snapshot_sha
+
+        current_job = job
+        current_node: WorkflowNode | None = start_node
+        retries_left: dict[str, int] = {}
+
+        while current_node is not None:
+            await self.repo.update_chat_thread(
+                thread.thread_id, active_node_id=current_node.id
+            )
+            if current_node.type == "approval":
+                await self.repo.append_chat_message(
+                    thread_id=thread.thread_id,
+                    role="system",
+                    content_md=str(
+                        current_node.config.get("message")
+                        or "Plan awaiting approval before code edits."
+                    ),
+                    node_id=current_node.id,
+                )
+                return await self.repo.get_chat_thread(thread.thread_id), current_job
+
+            if current_node.type == "end":
+                if current_job.status == "REVIEWING":
+                    current_job = await self.state_machine.transition_to_review_or_pr(
+                        job_id=current_job.job_id,
+                        target_status="READY_FOR_PR",
+                        expected_state_version=current_job.state_version,
+                    )
+                    await generate_pr_evidence_md(
+                        self.repo,
+                        current_job.job_id,
+                        output_dir=self.evidence_path(current_job.job_id).parent,
+                    )
+                await self.repo.append_chat_message(
+                    thread_id=thread.thread_id,
+                    role="system",
+                    content_md=f"Workflow **{wf.name}** reached `{current_node.label}`.",
+                    node_id=current_node.id,
+                )
+                updated_thread = await self.repo.update_chat_thread(
+                    thread.thread_id, clear_active_node=True
+                )
+                return updated_thread, current_job
+
+            if current_node.type == "check":
+                raw_cmds = current_node.config.get("commands")
+                cmds = [str(c) for c in raw_cmds] if isinstance(raw_cmds, list) and raw_cmds else None
+                current_job, summary = await self.run_checks(
+                    job_id=current_job.job_id,
+                    expected_state_version=current_job.state_version,
+                    commands=cmds,
+                )
+                outcome_text = (
+                    f"Checks **passed** on snapshot `{summary.snapshot_sha[:10]}`."
+                    if summary.all_passed
+                    else f"Checks **failed** on snapshot `{summary.snapshot_sha[:10]}`."
+                )
+                await self.repo.append_chat_message(
+                    thread_id=thread.thread_id,
+                    role="system",
+                    content_md=outcome_text,
+                    snapshot_sha=summary.snapshot_sha,
+                    node_id=current_node.id,
+                )
+                if summary.all_passed:
+                    current_node = self._next_node(wf, current_node.id, "on_pass")
+                else:
+                    max_ret = int(current_node.config.get("max_retries", 2))
+                    remaining = retries_left.get(current_node.id, max_ret)
+                    if remaining <= 0:
+                        return await self.repo.get_chat_thread(thread.thread_id), current_job
+                    retries_left[current_node.id] = remaining - 1
+                    current_node = self._next_node(wf, current_node.id, "on_fail")
+                continue
+
+            if current_node.type == "task":
+                stage = str(current_node.config.get("stage", "IMPLEMENTING")).upper()
+                if stage == "IMPLEMENTING":
+                    current_job = await self._ensure_direct_plan_approval(
+                        job_id=current_job.job_id,
+                        device_id=device_id,
+                        reason=f"Authorized by workflow '{wf.workflow_id}' step '{current_node.label}'",
+                    )
+
+                role_key = {
+                    "PLANNING": "plan",
+                    "IMPLEMENTING": "implement",
+                    "VERIFYING": "verify",
+                    "REVIEWING": "review",
+                }.get(stage, "implement")
+
+                node_rt = str(current_node.config.get("runtime", "")).strip() or runtime_override
+                node_md = str(current_node.config.get("model", "")).strip() or model_override
+                node_ac = str(current_node.config.get("account", "")).strip() or account_override
+                run_override: dict[str, Any] = {}
+                if node_rt and node_md and node_ac:
+                    run_override["roles"] = {
+                        role_key: {"runtime": node_rt, "model": node_md, "account": node_ac}
+                    }
+
+                policy = resolve_policy(
+                    repo_path=current_job.repo_path,
+                    personal_config_path=self.settings.personal_config_path,
+                    run_override=run_override or None,
+                )
+                route = await select_route(
+                    stage=stage,
+                    policy=policy,
+                    adapters=self.adapters,
+                    user_approved_metered=user_approved_metered,
+                )
+                tpl = str(current_node.config.get("prompt_template", "")).strip()
+                step_prompt = f"{tpl}\n\n{prompt}" if tpl else prompt
+                current_job, out_text, skills = await self._execute_with_route(
+                    job=current_job,
+                    stage=stage,
+                    prompt=step_prompt,
+                    policy=policy,
+                    route=route,
+                    requested_skills=requested_skills,
+                    max_fallback_hops=4,
+                )
+                snap = await asyncio.to_thread(compute_snapshot_sha, Path(current_job.worktree_path))
+                await self.repo.append_chat_message(
+                    thread_id=thread.thread_id,
+                    role="assistant",
+                    content_md=out_text,
+                    matched_skills=skills,
+                    snapshot_sha=snap,
+                    node_id=current_node.id,
+                )
+                if current_job.status == "PAUSED_QUOTA":
+                    return await self.repo.get_chat_thread(thread.thread_id), current_job
+                current_node = self._next_node(wf, current_node.id, "always")
+                continue
+
+            current_node = self._next_node(wf, current_node.id, "always")
+
+        updated_thread = await self.repo.update_chat_thread(
+            thread.thread_id, clear_active_node=True
+        )
+        return updated_thread, current_job
+
+    @staticmethod
+    def _next_node(
+        wf: WorkflowDefinition, source_id: str, condition: str
+    ) -> WorkflowNode | None:
+        edge = next(
+            (e for e in wf.edges if e.source == source_id and e.condition == condition),
+            None,
+        )
+        if edge is None and condition != "always":
+            edge = next(
+                (e for e in wf.edges if e.source == source_id and e.condition == "always"),
+                None,
+            )
+        if edge is None:
+            return None
+        return next((n for n in wf.nodes if n.id == edge.target), None)
 
     async def stop_job(
         self,

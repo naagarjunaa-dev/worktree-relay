@@ -1,0 +1,66 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "@git-diff-view/react/styles/diff-view-pure.css";
+@import "@xyflow/react/dist/style.css";
+
+:root {
+  --wr-bg: #fafafa;
+  --wr-rail: #f4f4f5;
+  --wr-surface: #ffffff;
+  --wr-border: rgba(24, 24, 27, 0.1);
+  --wr-accent: #10b981;
+  font-family: "Geist", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+.dark {
+  --wr-bg: #09090b;
+  --wr-rail: #111113;
+  --wr-surface: #18181b;
+  --wr-border: rgba(255, 255, 255, 0.08);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.react-flow__controls {
+  background: #ffffff;
+  border: 1px solid rgba(24, 24, 27, 0.14);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.react-flow__controls-button {
+  background: #ffffff;
+  border-bottom: 1px solid rgba(24, 24, 27, 0.08);
+  fill: #52525b;
+}
+
+.react-flow__controls-button:hover {
+  background: #f4f4f5;
+  fill: #18181b;
+}
+
+.dark .react-flow__controls {
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.dark .react-flow__controls-button {
+  background: #18181b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  fill: #a1a1aa;
+}
+
+.dark .react-flow__controls-button:hover {
+  background: #27272a;
+  fill: #fafafa;
+}
+
+.react-flow__attribution {
+  display: none;
+}

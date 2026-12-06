@@ -10,7 +10,7 @@ This document tracks phase completion, automated verification results, manual ho
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0: Integration Spike** | Rust supervisor (`supervisor-rs`), SQLite WAL & state machine (`relay-py`), `GIT_INDEX_FILE` snapshots, `HANDOFF.md`, loopback credential proxy, 6 provider adapters | `cargo clippy` (0 warnings), `cargo test` (5 unit + 3 integration passed), `ruff check` (passed), `pytest` (7 passed) | Pending host `bwrap` + `systemd-run --user` smoke check | **Ready for Host Sign-Off** |
 | **Phase 1: Local Harness** | `SKILL.md` discovery & capability gating, check runner, FastAPI control-plane routes, role config wiring, `local_only` end-to-end harness | `ruff check` (passed), `pytest` (10 passed) | Pending host `uvicorn` + `bwrap` check smoke test | **Ready for Host Sign-Off** |
-| **Phase 2: Mobile MVP** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff UI | Not started | Not started | **Planned** |
+| **Phase 2: Mobile MVP & Workspace Studio** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff & diff PWA (`web/`), Workspace Project Scanner/Creator, visual BPMN Studio (`@xyflow/react`), Chat-first threads (`feature`/`bugfix`/direct + 1-click merge), deterministic `SKILL.md` auto-picker | `cargo test` (9 passed), `ruff check` (passed), `pytest` (13 passed), `npm test` (2 passed), `npm run build` (passed) | Pending WireGuard + Caddy mobile approval & lock-screen push check | **Ready for Host Sign-Off** |
 | **Phase 3: Team Pilot** | Ownership rules, `PR_EVIDENCE_<job_id>.md` workflow, opt-in automatic Free-first fallback, UI before/after screenshot review | Not started | Not started | **Planned** |
 
 ---
@@ -89,15 +89,46 @@ This document tracks phase completion, automated verification results, manual ho
 
 ---
 
-## Phase 2 — Mobile MVP (Upcoming)
+## Phase 2 — Mobile MVP Sign-Off
 
-### Exit Criteria
-* [ ] `deploy/Caddyfile` (`10.100.0.1`) and `deploy/worktree-relay.service` systemd user unit.
-* [ ] WireGuard device pairing, bearer token + source IP auth, granular permissions, and instant revocation.
-* [ ] Responsive React + TypeScript PWA (`web/`) with `@git-diff-view/react` and `vite-plugin-pwa` offline read-only fallback.
-* [ ] Generic VAPID Web Push alerts (zero repo/path/code/error leakage) and mobile plan approval / 429 quota handoff.
+**Date Implemented:** 2026-12-06
 
-**Phase 2 Sign-Off:** _Pending_
+### Delivered Artifacts
+* **Deployment (`deploy/`):**
+  * `deploy/Caddyfile` — Internal TLS reverse proxy bound strictly to `https://10.100.0.1` forwarding to `127.0.0.1:8000` (`flush_interval -1`, `X-Forwarded-For`).
+  * `deploy/worktree-supervisor.service` & `deploy/worktree-relay.service` — systemd user units.
+* **Mobile Gateway, Auth & Generic Web Push (`relay-py/`):**
+  * `src/relay_py/api/push.py` — `PushService` with VAPID key management (`vapid.json`, mode `0600`) and strict generic lock-screen payload enforcement (`Worktree Relay: Job #<id> requires attention`).
+  * `src/relay_py/api/routes_devices.py` — One-time pairing flow (`/api/devices/pair/start`, `/pair/complete`), `/api/devices`, `/me`, `/{device_id}/revoke`, `/vapid-public-key`, and `/push-subscribe`.
+  * `src/relay_py/api/deps.py` & `routes_jobs.py` — WireGuard source IP verification (`X-Forwarded-For` / remote IP), `switch_account` permission check on role/account overrides, `GET /api/jobs/{job_id}/diff`, and `web/dist` static PWA serving in `main.py`.
+  * `tests/test_mobile_gateway_and_push.py` — Pairing, WireGuard IP mismatch, instant revocation, `switch_account` denial, diff endpoint, generic push privacy, and static PWA serving tests.
+* **Responsive Workspace PWA (`web/`):**
+  * `web/src/App.tsx`, `api.ts`, `types.ts`, `sw.ts`, `index.css` — Zinc hairline IDE shell (3-pane desktop + mobile bottom nav), offline-aware API client with cached read-only fallback, `Idempotency-Key` injection, and Workbox + Web Push service worker (`sw.js`, `manifest.webmanifest`).
+  * `web/src/components/NewProjectModal.tsx`, `WorkflowEditor.tsx`, `StatusBadge.tsx` — Project creator under `WORKTREE_RELAY_PROJECTS_DIR`, interactive `@xyflow/react` BPMN studio with per-node CLI runtime/model/access inspector, and live `WorkflowProgressBar`.
+  * `web/src/pages/ChatWorkspace.tsx`, `DiffView.tsx`, `Settings.tsx` — Chat-first workspace with workflow selector (`feature`/`bugfix`/custom/`Direct`), inline bugfix suggestion banner, `Approve & Continue` gate, `SKILL.md` matched chips, 1-click Merge to Main, `@git-diff-view/react` unified/split diff viewer, and pairing/push subscription UI.
+  * `web/src/test/App.test.tsx` — Vitest + Testing Library tests covering project scanning/creation, BPMN studio tab, chat bugfix suggestion, approval gate, and offline cache read-only fallback.
+* **Backend Project Scanner, Workflows & Chat Engine (`relay-py/`):**
+  * `src/relay_py/config.py`, `engine/projects.py`, `api/routes_projects.py` — Depth-1 scanner and project creator under `WORKTREE_RELAY_PROJECTS_DIR`, stack detection, starter `feature` and `bugfix` BPMN definitions, and `.worktree-relay/workflows.json` persistence.
+  * `src/relay_py/engine/skills.py` — Deterministic zero-cost `SKILL.md` auto-picker matching repository stack + prompt tokens with policy/capability filtering.
+  * `src/relay_py/db/`, `engine/worktree.py`, `engine/orchestrator.py`, `api/routes_threads.py` — Persistent `chat_threads`/`chat_messages`, BPMN workflow step runner with check retry loops, direct quick-fix mode in isolated worktree, bug-intent detector, and 1-click `merge_worktree_to_branch()`.
+  * `tests/test_projects_workflows_and_threads.py` — End-to-end backend tests covering project scan/creation, skill auto-picking, feature/bugfix/direct execution, check retries, and merge.
+
+### Automated Verification Ledger
+* `cargo test --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml` — **Passed** (6 unit tests, 3 integration tests).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run ruff check /mnt/Data/projects/worktree-relay/relay-py/src /mnt/Data/projects/worktree-relay/relay-py/tests` — **Passed** (`All checks passed!`).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed** (13 tests).
+* `npm --prefix /mnt/Data/projects/worktree-relay/web test && npm --prefix /mnt/Data/projects/worktree-relay/web run build` — **Passed** (2 Vitest tests + `tsc -b && vite build` producing `web/dist/`).
+
+### Manual Host-Shell Sign-Off Checklist (Phase 2)
+* [ ] Configure `wg0` (`10.100.0.1`) and start Caddy with `deploy/Caddyfile` (`https://10.100.0.1`).
+* [ ] Pair a phone over mobile data / WireGuard, enable Web Push alerts, and approve a plan revision from the phone browser.
+* [ ] Revoke the paired phone from desktop Settings and verify the phone is immediately blocked (`403 Forbidden`).
+* [ ] Trigger a quota pause mid-edit and verify a generic lock-screen push alert arrives (no repo names, paths, code, or error details) and the stage resumes on another route without losing edits.
+
+**Phase 2 Sign-Off:**
+* Reviewer: `____________________`
+* Date: `____________________`
+* Notes: `____________________`
 
 ---
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_DATA_DIR = Path("/mnt/Data/worktree-relay")
+DEFAULT_PROJECTS_DIR = Path("/mnt/Data/projects")
 DEFAULT_PERSONAL_CONFIG = Path.home() / ".config" / "worktree-relay" / "config.toml"
 
 
@@ -24,6 +25,7 @@ class RelaySettings:
     """Host runtime paths and server binding settings."""
 
     data_dir: Path = DEFAULT_DATA_DIR
+    projects_dir: Path = DEFAULT_PROJECTS_DIR
     supervisor_socket: Path = field(default_factory=_default_supervisor_socket)
     personal_config_path: Path = DEFAULT_PERSONAL_CONFIG
     bind_host: str = "127.0.0.1"
@@ -57,6 +59,7 @@ class RelaySettings:
     @classmethod
     def from_env(cls) -> RelaySettings:
         data_dir = Path(os.environ.get("WORKTREE_RELAY_DATA_DIR", str(DEFAULT_DATA_DIR)))
+        projects_dir = Path(os.environ.get("WORKTREE_RELAY_PROJECTS_DIR", str(DEFAULT_PROJECTS_DIR)))
         sock_env = os.environ.get("WORKTREE_RELAY_SOCK")
         supervisor_socket = Path(sock_env) if sock_env else _default_supervisor_socket()
         personal_env = os.environ.get("WORKTREE_RELAY_PERSONAL_CONFIG")
@@ -65,6 +68,7 @@ class RelaySettings:
         bind_port = int(os.environ.get("WORKTREE_RELAY_PORT", "8000"))
         return cls(
             data_dir=data_dir,
+            projects_dir=projects_dir,
             supervisor_socket=supervisor_socket,
             personal_config_path=personal_config,
             bind_host=bind_host,
