@@ -1,0 +1,111 @@
+# Worktree Relay — Phase Sign-Off & Tracker
+
+This document tracks phase completion, automated verification results, manual host sign-off checks, and open notes across the Worktree Relay build sequence defined in [Worktree Relay — Product & Technical Specification (v1.0).md](./Worktree%20Relay%20%E2%80%94%20Product%20%26%20Technical%20Specification%20%28v1.0%29.md).
+
+---
+
+## Phase Summary
+
+| Phase | Scope | Automated Checks | Manual Host Sign-Off | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Phase 0: Integration Spike** | Rust supervisor (`supervisor-rs`), SQLite WAL & state machine (`relay-py`), `GIT_INDEX_FILE` snapshots, `HANDOFF.md`, loopback credential proxy, 6 provider adapters | `cargo clippy` (0 warnings), `cargo test` (5 unit + 3 integration passed), `ruff check` (passed), `pytest` (7 passed) | Pending host `bwrap` + `systemd-run --user` smoke check | **Ready for Host Sign-Off** |
+| **Phase 1: Local Harness** | `SKILL.md` discovery & capability gating, check runner, FastAPI control-plane routes, role config wiring, `local_only` end-to-end harness | `ruff check` (passed), `pytest` (10 passed) | Pending host `uvicorn` + `bwrap` check smoke test | **Ready for Host Sign-Off** |
+| **Phase 2: Mobile MVP** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff UI | Not started | Not started | **Planned** |
+| **Phase 3: Team Pilot** | Ownership rules, `PR_EVIDENCE_<job_id>.md` workflow, opt-in automatic Free-first fallback, UI before/after screenshot review | Not started | Not started | **Planned** |
+
+---
+
+## Phase 0 — Integration Spike Sign-Off
+
+**Date Implemented:** 2026-12-05
+
+### Delivered Artifacts
+* **Repository Baseline:** `AGENTS.md`, `.worktree-relay.toml`, updated specs in `docs/` supporting **Antigravity**, **Claude**, **Codex**, **Command Code**, **Gemini**, and optional vendor-neutral **Local Models**.
+* **Execution Plane (`supervisor-rs/`):**
+  * `src/protocol.rs` — JSON-RPC 2.0 request, response, and streaming notification schemas (`ping`, `run_sandboxed`, `kill_cgroup`, `cgroup_status`, `write_pty`).
+  * `src/redactor.rs` — `SecretRedactor` and line-buffered `StreamingRedactor` for literal secrets, bearer/API tokens, PEM keys, and `.env` assignments.
+  * `src/sandbox.rs` — `bwrap` argument builder and `sanitize_env()` stripping raw provider keys.
+  * `src/cgroup.rs` — Cgroup v2 supervision (`systemd-run --user --scope` + `cgroup.kill`, direct cgroup v2 subtree, and `process_group_fallback`) with live PID verification.
+  * `src/pty.rs` — Async piped runner and `portable-pty` interactive runner.
+  * `src/server.rs`, `src/lib.rs`, `src/main.rs` — Unix Domain Socket server (`/run/user/$UID/worktree-relay.sock`, mode `0600`).
+  * `tests/supervisor_rpc.rs` — Unix socket integration tests.
+* **Control Plane (`relay-py/`):**
+  * `src/relay_py/db/schema.sql`, `src/relay_py/db/repository.py` — SQLite WAL schema and `RelayRepository`.
+  * `src/relay_py/engine/worktree.py` — `create_worktree()`, `remove_worktree()`, `diff_summary()`, and isolated `GIT_INDEX_FILE` `compute_snapshot_sha()`.
+  * `src/relay_py/engine/supervisor_client.py` — `UnixSupervisorClient` (`ping`, `cgroup_status`, `kill_cgroup`, `run_sandboxed_stream`).
+  * `src/relay_py/engine/state_machine.py` — `JobStateMachine` enforcing single-writer locks, plan approval gates, snapshot-bound check gates, device permissions/revocation, and idempotency keys.
+  * `src/relay_py/engine/handoff.py` — Deterministic `generate_handoff_md()` and `generate_pr_evidence_md()`.
+  * `src/relay_py/routing/policy.py`, `proxy.py`, `free_first.py` — Config precedence, `LoopbackCredentialProxy`, Free-first route selector, 429/quota interception, and generic push payload builder.
+  * `src/relay_py/adapters/` — `base.py`, `antigravity.py`, `claude.py`, `codex.py`, `command_code.py`, `gemini.py`, `local.py`, `registry.py`.
+  * `tests/test_state_and_snapshot.py`, `tests/test_routing_and_adapters.py` — State invariant, snapshot, proxy, adapter, live IPC, and Phase 0 429 handoff exit-gate tests.
+
+### Automated Verification Ledger
+* `cargo clippy --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml --all-targets -- -D warnings` — **Passed** (0 warnings).
+* `cargo test --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml` — **Passed** (5 unit tests, 3 integration tests; executed inside container sandbox using `use_bwrap: false` and `process_group_fallback`).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run ruff check /mnt/Data/projects/worktree-relay/relay-py/src /mnt/Data/projects/worktree-relay/relay-py/tests` — **Passed** (`All checks passed!`).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed** (7 tests, including live `UnixSupervisorClient` <-> `supervisor-rs` IPC; upstream HTTP/CLI adapters tested via `httpx.MockTransport` and `MockSupervisor`).
+
+### Manual Host-Shell Sign-Off Checklist (Phase 0)
+* [ ] Confirm `systemd-run --user --scope --quiet true` succeeds in an active host user session.
+* [ ] Confirm `bwrap` namespace isolation succeeds on the host kernel (`--unshare-net --unshare-pid --die-with-parent`).
+* [ ] Run `supervisor-rs` on `/run/user/$UID/worktree-relay.sock` and verify `ping` reports `bwrap_available: true`, `cgroup_v2_available: true`, and `systemd_user_available: true`.
+* [ ] Verify `run_sandboxed` with `use_bwrap: true` and `kill_cgroup` kills nested child processes with `surviving_pids: []`.
+* [ ] (Optional) Smoke-test live credentials/CLIs for at least 2 configured providers (`antigravity`, `claude`, `codex`, `command-code`, `gemini`, or local model).
+
+**Phase 0 Sign-Off:**
+* Reviewer: `____________________`
+* Date: `____________________`
+* Notes: `____________________`
+
+---
+
+## Phase 1 — Local Harness Sign-Off
+
+**Date Implemented:** 2026-12-06
+
+### Delivered Artifacts
+* **Runtime Config (`relay-py/src/relay_py/config.py`):** `RelaySettings` (`WORKTREE_RELAY_DATA_DIR`, `WORKTREE_RELAY_SOCK`, `WORKTREE_RELAY_PERSONAL_CONFIG`, `WORKTREE_RELAY_HOST`, `WORKTREE_RELAY_PORT`).
+* **`SKILL.md` Discovery & Gating (`relay-py/src/relay_py/engine/skills.py`):** `discover_skills()`, `parse_skill_file()`, SHA-256 hashing, and `evaluate_skills()` (`requires_network`, `min_role_access`, `required_tools`, `SkillPolicyError` -> `BLOCKED_POLICY`).
+* **Sandboxed Check Runner (`relay-py/src/relay_py/engine/checks.py`):** `run_job_checks()` running `[checks].commands` inside `supervisor-rs` with `network_mode = policy.policy_profile`, saving redacted logs, and binding `check_results.snapshot_sha` to the post-check `SNAPSHOT_SHA`.
+* **Stage Orchestrator & Event Bus (`relay-py/src/relay_py/engine/orchestrator.py`):** `JobOrchestrator` + `EventBus` wiring `resolve_policy()`, `evaluate_skills()`, `select_route()`, `LoopbackCredentialProxy`, `JobStateMachine`, `run_job_checks()`, `HANDOFF.md`, `PR_EVIDENCE_<job_id>.md`, and `stop_job()`.
+* **FastAPI Control Plane (`relay-py/src/relay_py/api/`, `main.py`, `__init__.py`):** `create_app()`, `/health`, `/api/providers`, `/api/jobs`, `/plan`, `/approve`, `/run`, `/checks`, `/transition`, `/stop`, `/handoff`, `/evidence`, and `/events` SSE stream with `Idempotency-Key` and `expected_state_version` guards.
+* **Tests:** `relay-py/tests/test_skills_and_checks.py`, `relay-py/tests/test_orchestrator_and_api.py`.
+
+### Automated Verification Ledger
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run ruff check /mnt/Data/projects/worktree-relay/relay-py/src /mnt/Data/projects/worktree-relay/relay-py/tests` — **Passed** (`All checks passed!`).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed** (10 tests; Phase 1 API & check tests exercised `httpx.ASGITransport`, `ApiMockSupervisor`, `CheckTestSupervisor`, and `httpx.MockTransport`).
+* `cargo test --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml` — **Passed** (5 unit tests, 3 integration tests).
+
+### Manual Host-Shell Sign-Off Checklist (Phase 1)
+* [ ] Start `supervisor-rs` and `uv --project relay-py run relay-py` (`127.0.0.1:8000`) and verify `GET /health` reports `supervisor.reachable: true`.
+* [ ] Exercise a live job on a local Git repo over HTTP (`POST /api/jobs` -> `/run` -> `/approve` -> `/checks` -> `/evidence`) with real `bwrap` isolation.
+* [ ] Verify `local_only` mode runs checks with `--unshare-net` and blocks network-requiring skills with `422 BLOCKED_POLICY`.
+* [ ] Edit a file after passing checks and confirm `POST /api/jobs/{id}/transition` rejects `READY_FOR_PR` with `409 Conflict`.
+
+**Phase 1 Sign-Off:**
+* Reviewer: `____________________`
+* Date: `____________________`
+* Notes: `____________________`
+
+---
+
+## Phase 2 — Mobile MVP (Upcoming)
+
+### Exit Criteria
+* [ ] `deploy/Caddyfile` (`10.100.0.1`) and `deploy/worktree-relay.service` systemd user unit.
+* [ ] WireGuard device pairing, bearer token + source IP auth, granular permissions, and instant revocation.
+* [ ] Responsive React + TypeScript PWA (`web/`) with `@git-diff-view/react` and `vite-plugin-pwa` offline read-only fallback.
+* [ ] Generic VAPID Web Push alerts (zero repo/path/code/error leakage) and mobile plan approval / 429 quota handoff.
+
+**Phase 2 Sign-Off:** _Pending_
+
+---
+
+## Phase 3 — Team Pilot (Upcoming)
+
+### Exit Criteria
+* [ ] Team ownership rules and `PR_EVIDENCE_<job_id>.md` end-to-end bundle generation.
+* [ ] Opt-in automatic Free-first fallback verification.
+* [ ] UI before/after screenshot review workflow.
+
+**Phase 3 Sign-Off:** _Pending_

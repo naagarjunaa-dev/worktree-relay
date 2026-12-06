@@ -3,6 +3,10 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from relay_py.engine.supervisor_client import SupervisorPort
 
 import httpx
 
@@ -15,7 +19,6 @@ from relay_py.adapters.base import (
     build_stage_prompt,
     cancel_via_supervisor,
 )
-from relay_py.engine.supervisor_client import SupervisorPort
 from relay_py.routing.policy import ResolvedPolicy
 
 DEFAULT_LOCAL_OLLAMA_URL = "http://127.0.0.1:11434"

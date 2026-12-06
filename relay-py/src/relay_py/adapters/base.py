@@ -4,9 +4,12 @@ import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from relay_py.engine.supervisor_client import SupervisorPort
+import httpx
+
+if TYPE_CHECKING:
+    from relay_py.engine.supervisor_client import SupervisorPort
 from relay_py.routing.free_first import normalize_limit_reason
 from relay_py.routing.policy import ResolvedPolicy
 
@@ -61,6 +64,7 @@ class AttemptContext:
     provider_session_id: str | None = None
     resuming_same_provider: bool = False
     handoff_md_path: Path | None = None
+    cli_auth_profile: str | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
 
 
@@ -104,7 +108,35 @@ def build_stage_prompt(ctx: AttemptContext) -> str:
 
 
 def which_binary(name: str) -> str | None:
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found:
+        return found
+    for candidate_dir in (Path("/usr/local/bin"), Path.home() / ".local" / "bin"):
+        candidate = candidate_dir / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+async def fetch_json_safe(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any] | None:
+    owns = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=5.0)
+    try:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except httpx.HTTPError:
+        return None
+    finally:
+        if owns:
+            await client.aclose()
 
 
 async def run_cli_in_supervisor(
@@ -114,6 +146,7 @@ async def run_cli_in_supervisor(
     cmd: list[str],
     env: dict[str, str],
     use_pty: bool = False,
+    cli_auth_profile: str | None = None,
 ) -> AsyncIterator[NormalizedEvent]:
     """Shared execution path for CLI agents inside supervisor-rs bwrap + cgroup v2."""
     async for raw in supervisor.run_sandboxed_stream(
@@ -124,6 +157,7 @@ async def run_cli_in_supervisor(
         cmd=cmd,
         env=env,
         use_pty=use_pty,
+        cli_auth_profile=cli_auth_profile or ctx.cli_auth_profile,
     ):
         ev_type = raw["type"]
         if ev_type == "started":

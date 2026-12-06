@@ -40,7 +40,7 @@ from relay_py.routing import (
 
 class MockSupervisor:
     def __init__(self) -> None:
-        self.commands: list[tuple[str, bool, list[str], dict[str, str]]] = []
+        self.commands: list[tuple[str, bool, list[str], dict[str, str], str | None]] = []
         self.killed: list[str] = []
 
     async def cgroup_status(self, attempt_id: str) -> CgroupStatus:
@@ -72,8 +72,9 @@ class MockSupervisor:
         env: dict[str, str] | None = None,
         use_pty: bool = False,
         secret_values: list[str] | None = None,
+        cli_auth_profile: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        self.commands.append((attempt_id, read_only, cmd, env or {}))
+        self.commands.append((attempt_id, read_only, cmd, env or {}, cli_auth_profile))
         yield {"type": "started", "cgroup_name": f"worktree-relay-attempt-{attempt_id}.scope"}
         yield {"type": "output", "stream": "stdout", "data": "done\n"}
         yield {"type": "exited", "exit_code": 0}
@@ -327,6 +328,108 @@ async def test_all_six_adapters_contracts_and_local_optional_fallback(
     _ = [ev async for ev in agy_adapter.execute(rw_ctx)]
     assert captured_tools[0] == READ_ONLY_TOOLS
     assert captured_tools[1] == WRITE_TOOLS
+
+
+@pytest.mark.asyncio
+async def test_dynamic_discovery_and_gemini_oauth_cli_without_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_py.adapters import GeminiAdapter
+
+    sup = MockSupervisor()
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # 1. Gemini CLI OAuth mode works with no GEMINI_API_KEY and passes cli_auth_profile='gemini'.
+    monkeypatch.setattr("relay_py.adapters.gemini.which_binary", lambda _: "/usr/bin/gemini")
+    gem = GeminiAdapter(supervisor=sup, mode="auto")
+    ent = await gem.check_entitlement("personal-google", resolve_policy(personal_config_path=None))
+    assert ent.authorized is True
+    assert ent.billing_mode == "included"
+
+    ro_ctx = AttemptContext(
+        job_id="j_gem",
+        attempt_id="att_gem_ro",
+        stage="PLANNING",
+        worktree_path=tmp_path,
+        prompt="Plan",
+        model_id="auto",
+        account_id="personal-google",
+        policy_profile="standard",
+        read_only=True,
+        network_mode="standard",
+    )
+    _ = [ev async for ev in gem.execute(ro_ctx)]
+    _, _, cmd_ro, _, auth_ro = sup.commands[-1]
+    assert "--approval-mode" in cmd_ro and "plan" in cmd_ro
+    assert "-m" not in cmd_ro
+    assert auth_ro == "gemini"
+
+    rw_ctx = AttemptContext(
+        job_id="j_gem",
+        attempt_id="att_gem_rw",
+        stage="IMPLEMENTING",
+        worktree_path=tmp_path,
+        prompt="Edit",
+        model_id="pro",
+        account_id="personal-google",
+        policy_profile="standard",
+        read_only=False,
+        network_mode="standard",
+    )
+    _ = [ev async for ev in gem.execute(rw_ctx)]
+    _, _, cmd_rw, _, auth_rw = sup.commands[-1]
+    assert "--approval-mode" in cmd_rw and "yolo" in cmd_rw
+    assert "-m" in cmd_rw and "pro" in cmd_rw
+    assert auth_rw == "gemini"
+
+    # 2. CodexAdapter reads ~/.codex/models_cache.json dynamically.
+    codex_dir = tmp_path / ".codex"
+    codex_dir.mkdir()
+    (codex_dir / "models_cache.json").write_text(
+        '{"models": [{"slug": "gpt-5.4-codex", "display_name": "GPT 5.4 Codex"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("relay_py.adapters.codex.which_binary", lambda _: "/usr/bin/codex")
+    codex = CodexAdapter(supervisor=sup, mode="cli")
+    codex_caps = await codex.discover()
+    assert codex_caps[0].model_id == "gpt-5.4-codex"
+
+    # 3. Router allows explicitly configured newer model IDs for enabled CLI runtimes.
+    monkeypatch.setattr("relay_py.adapters.claude.which_binary", lambda _: "/usr/bin/claude")
+    adapters = {"claude": ClaudeAdapter(supervisor=sup, mode="cli")}
+    custom_policy = resolve_policy(
+        personal_config_path=None,
+        run_override={
+            "roles": {
+                "implement": {
+                    "runtime": "claude",
+                    "model": "claude-next-custom",
+                    "account": "work-claude",
+                }
+            }
+        },
+    )
+    selected = await select_route(stage="IMPLEMENTING", policy=custom_policy, adapters=adapters)
+    assert selected.model_id == "claude-next-custom"
+
+    # 4. Live API /models discovery when key is present.
+    api_http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                json={"data": [{"id": "claude-4.9-sonnet", "display_name": "Claude 4.9 Sonnet"}]},
+            )
+        )
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    claude_api = ClaudeAdapter(supervisor=sup, mode="api", http_client=api_http)
+    live_caps = await claude_api.discover()
+    assert [c.model_id for c in live_caps] == ["claude-4.9-sonnet"]
+    await api_http.aclose()
 
 
 @pytest.mark.asyncio

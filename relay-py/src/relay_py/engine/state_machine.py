@@ -34,10 +34,26 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
         {"VERIFYING", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
     ),
     "VERIFYING": frozenset(
-        {"REVIEWING", "IMPLEMENTING", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
+        {
+            "VERIFYING",
+            "REVIEWING",
+            "IMPLEMENTING",
+            "PAUSED_QUOTA",
+            "PAUSED_MANUAL",
+            "BLOCKED_POLICY",
+            "FAILED",
+        }
     ),
     "REVIEWING": frozenset(
-        {"READY_FOR_PR", "IMPLEMENTING", "PAUSED_QUOTA", "PAUSED_MANUAL", "BLOCKED_POLICY", "FAILED"}
+        {
+            "REVIEWING",
+            "READY_FOR_PR",
+            "IMPLEMENTING",
+            "PAUSED_QUOTA",
+            "PAUSED_MANUAL",
+            "BLOCKED_POLICY",
+            "FAILED",
+        }
     ),
     "READY_FOR_PR": frozenset({"COMPLETED", "IMPLEMENTING", "PAUSED_MANUAL", "FAILED"}),
     "PAUSED_QUOTA": frozenset({"PLANNING", "IMPLEMENTING", "VERIFYING", "REVIEWING", "FAILED"}),

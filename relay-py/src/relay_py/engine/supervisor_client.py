@@ -53,6 +53,7 @@ class SupervisorPort(Protocol):
         env: dict[str, str] | None = None,
         use_pty: bool = False,
         secret_values: list[str] | None = None,
+        cli_auth_profile: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]: ...
 
 
@@ -140,26 +141,30 @@ class UnixSupervisorClient:
         env: dict[str, str] | None = None,
         use_pty: bool = False,
         secret_values: list[str] | None = None,
+        cli_auth_profile: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         self._req_id += 1
         req_id = self._req_id
+        params: dict[str, Any] = {
+            "attempt_id": attempt_id,
+            "worktree_path": str(worktree_path),
+            "network_mode": network_mode,
+            "read_only": read_only,
+            "cmd": cmd,
+            "env": env or {},
+            "use_pty": use_pty,
+            "secret_values": secret_values or [],
+            "stream_output": True,
+            "wait": False,
+        }
+        if cli_auth_profile is not None:
+            params["cli_auth_profile"] = cli_auth_profile
         payload = json.dumps(
             {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "method": "run_sandboxed",
-                "params": {
-                    "attempt_id": attempt_id,
-                    "worktree_path": str(worktree_path),
-                    "network_mode": network_mode,
-                    "read_only": read_only,
-                    "cmd": cmd,
-                    "env": env or {},
-                    "use_pty": use_pty,
-                    "secret_values": secret_values or [],
-                    "stream_output": True,
-                    "wait": False,
-                },
+                "params": params,
             }
         )
         try:

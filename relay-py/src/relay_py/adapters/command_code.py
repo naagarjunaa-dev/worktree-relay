@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from relay_py.engine.supervisor_client import SupervisorPort
 
 from relay_py.adapters.base import (
     AttemptContext,
@@ -14,7 +18,6 @@ from relay_py.adapters.base import (
     run_cli_in_supervisor,
     which_binary,
 )
-from relay_py.engine.supervisor_client import SupervisorPort
 from relay_py.routing.policy import ResolvedPolicy
 
 
@@ -102,6 +105,7 @@ class CommandCodeAdapter:
             cmd=cmd,
             env=env,
             use_pty=True,
+            cli_auth_profile="command_code",
         ):
             yield ev
 

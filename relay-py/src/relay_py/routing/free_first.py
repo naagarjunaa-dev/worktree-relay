@@ -123,8 +123,23 @@ async def select_route(
         caps = await adapter.discover()
         matched_cap = next((c for c in caps if c.model_id == candidate.model), None)
         if matched_cap is None:
-            reasons.append(f"{candidate.runtime}/{candidate.model}: model not discovered")
-            continue
+            # Allow explicitly configured model IDs when the CLI/runtime itself is enabled
+            # and satisfies the stage's capabilities (avoids blocking newer model releases).
+            enabled_caps = [c for c in caps if c.enabled]
+            stage_compatible = [
+                c
+                for c in enabled_caps
+                if (
+                    (c.can_edit_files and c.can_run_shell)
+                    if needs_write
+                    else c.can_read_only
+                )
+            ]
+            if stage_compatible and candidate.runtime != "local-model":
+                matched_cap = stage_compatible[0]
+            else:
+                reasons.append(f"{candidate.runtime}/{candidate.model}: model not discovered")
+                continue
         if not matched_cap.enabled:
             reasons.append(
                 f"{candidate.runtime}/{candidate.model}: {matched_cap.disabled_reason or 'disabled'}"

@@ -1,4 +1,4 @@
-use crate::protocol::{NetworkMode, RunSandboxedParams};
+use crate::protocol::{CliAuthProfile, NetworkMode, RunSandboxedParams};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,8 +53,16 @@ fn which_in_path(bin: &str) -> Option<PathBuf> {
 }
 
 pub fn sanitize_env(requested: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut path_parts = vec![SANDBOX_PATH.to_owned()];
+    if let Some(node_bin) = active_node_bin_dir() {
+        let s = node_bin.to_string_lossy().into_owned();
+        if !path_parts[0].split(':').any(|p| p == s) {
+            path_parts.insert(0, s);
+        }
+    }
+
     let mut env = BTreeMap::new();
-    env.insert("PATH".to_owned(), SANDBOX_PATH.to_owned());
+    env.insert("PATH".to_owned(), path_parts.join(":"));
     env.insert("HOME".to_owned(), SANDBOX_HOME.to_owned());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
     env.insert("LANG".to_owned(), "C.UTF-8".to_owned());
@@ -67,6 +75,60 @@ pub fn sanitize_env(requested: &BTreeMap<String, String>) -> BTreeMap<String, St
         env.insert(key.clone(), value.clone());
     }
     env
+}
+
+fn host_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn active_node_bin_dir() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var).find(|dir| dir.join("node").is_file())
+}
+
+fn scoped_auth_binds(profile: CliAuthProfile, host_home: &Path) -> Vec<(PathBuf, String, bool)> {
+    // (host_src, sandbox_dst, read_only)
+    match profile {
+        CliAuthProfile::Gemini => vec![(
+            host_home.join(".gemini"),
+            format!("{SANDBOX_HOME}/.gemini"),
+            false,
+        )],
+        CliAuthProfile::Claude => vec![
+            (
+                host_home.join(".claude"),
+                format!("{SANDBOX_HOME}/.claude"),
+                false,
+            ),
+            (
+                host_home.join(".claude.json"),
+                format!("{SANDBOX_HOME}/.claude.json"),
+                false,
+            ),
+        ],
+        CliAuthProfile::Codex => vec![(
+            host_home.join(".codex"),
+            format!("{SANDBOX_HOME}/.codex"),
+            false,
+        )],
+        CliAuthProfile::CommandCode => vec![(
+            host_home.join(".commandcode"),
+            format!("{SANDBOX_HOME}/.commandcode"),
+            false,
+        )],
+        CliAuthProfile::Antigravity => vec![
+            (
+                host_home.join(".gemini/antigravity"),
+                format!("{SANDBOX_HOME}/.gemini/antigravity"),
+                false,
+            ),
+            (
+                host_home.join(".gemini/antigravity-cli"),
+                format!("{SANDBOX_HOME}/.gemini/antigravity-cli"),
+                false,
+            ),
+        ],
+    }
 }
 
 pub fn build_sandbox_command(params: &RunSandboxedParams) -> Result<SandboxCommand> {
@@ -106,6 +168,7 @@ pub fn build_sandbox_command(params: &RunSandboxedParams) -> Result<SandboxComma
         "/bin",
         "/lib",
         "/lib64",
+        "/opt",
         "/etc/ssl",
         "/etc/alternatives",
         "/etc/ld.so.cache",
@@ -115,6 +178,16 @@ pub fn build_sandbox_command(params: &RunSandboxedParams) -> Result<SandboxComma
             args.push(ro_dir.to_owned());
             args.push(ro_dir.to_owned());
         }
+    }
+
+    if let Some(node_bin) = active_node_bin_dir()
+        && let Some(node_root) = node_bin.parent()
+        && node_root.starts_with(host_home_dir().unwrap_or_default())
+    {
+        let root_str = node_root.to_string_lossy().into_owned();
+        args.push("--ro-bind".to_owned());
+        args.push(root_str.clone());
+        args.push(root_str);
     }
 
     if params.network_mode == NetworkMode::Standard {
@@ -150,8 +223,21 @@ pub fn build_sandbox_command(params: &RunSandboxedParams) -> Result<SandboxComma
         SANDBOX_WORKDIR.to_owned(),
         "--unshare-pid".to_owned(),
         "--die-with-parent".to_owned(),
-        "--".to_owned(),
     ]);
+
+    if let Some(profile) = params.cli_auth_profile
+        && let Some(home) = host_home_dir()
+    {
+        for (src, dst, ro) in scoped_auth_binds(profile, &home) {
+            if src.exists() {
+                args.push(if ro { "--ro-bind" } else { "--bind" }.to_owned());
+                args.push(src.to_string_lossy().into_owned());
+                args.push(dst);
+            }
+        }
+    }
+
+    args.push("--".to_owned());
     args.extend(params.cmd.iter().cloned());
 
     Ok(SandboxCommand {
@@ -206,6 +292,7 @@ mod tests {
             stream_output: false,
             wait: true,
             use_bwrap: Some(true),
+            cli_auth_profile: None,
         };
 
         let built = build_sandbox_command(&params).expect("build sandbox command");
@@ -227,5 +314,17 @@ mod tests {
         assert!(validate_attempt_id("").is_err());
         assert!(validate_attempt_id("../escape").is_err());
         assert!(validate_attempt_id("att-123_ok").is_ok());
+    }
+
+    #[test]
+    fn scoped_auth_binds_only_requested_provider_dir() {
+        let fake_home = Path::new("/tmp/fake-home-wr");
+        let gemini_binds = scoped_auth_binds(CliAuthProfile::Gemini, fake_home);
+        assert_eq!(gemini_binds.len(), 1);
+        assert_eq!(gemini_binds[0].1, "/home/sandbox/.gemini");
+
+        let claude_binds = scoped_auth_binds(CliAuthProfile::Claude, fake_home);
+        assert!(claude_binds.iter().any(|(_, dst, _)| dst == "/home/sandbox/.claude"));
+        assert!(!claude_binds.iter().any(|(_, dst, _)| dst.contains(".ssh") || dst.contains(".gemini")));
     }
 }

@@ -81,6 +81,16 @@ pub enum NetworkMode {
     Standard,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliAuthProfile {
+    Antigravity,
+    Claude,
+    Codex,
+    CommandCode,
+    Gemini,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct RunSandboxedParams {
     pub attempt_id: String,
@@ -105,6 +115,8 @@ pub struct RunSandboxedParams {
     pub wait: bool,
     #[serde(default)]
     pub use_bwrap: Option<bool>,
+    #[serde(default)]
+    pub cli_auth_profile: Option<CliAuthProfile>,
 }
 
 fn default_pty_cols() -> u16 {
