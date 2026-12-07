@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChatCircleText,
+  CheckCircle,
   FolderOpen,
   GearSix,
   GitBranch,
@@ -11,17 +12,26 @@ import {
   Plus,
   Sparkle,
   Sun,
+  UserCheck,
   WifiHigh,
   WifiSlash,
+  X,
 } from "@phosphor-icons/react";
 import {
   ApiError,
+  approvePairRequest,
+  completePairing,
   createProjectThread,
+  fetchPendingPairRequests,
   fetchProjectThreads,
   fetchProjectWorkflows,
   fetchProjects,
   fetchProviders,
+  pollDevicePairRequest,
+  rejectPairRequest,
+  requestDevicePairing,
   saveProjectWorkflows,
+  setStoredToken,
 } from "./api";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { StatusBadge } from "./components/StatusBadge";
@@ -31,6 +41,7 @@ import { DiffViewPage } from "./pages/DiffView";
 import { Settings } from "./pages/Settings";
 import type {
   ChatThreadSummary,
+  InboundPairRequestInfo,
   ProjectSummary,
   ProviderEntry,
   ThreadDetailResponse,
@@ -71,6 +82,18 @@ export function App() {
   );
   const [authRequired, setAuthRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // 1-Click Inbound Pairing State (Phone waiting for Laptop approval)
+  const [requestName, setRequestName] = useState("Mobile Phone");
+  const [waitingPair, setWaitingPair] = useState<{
+    requestId: string;
+    secret: string;
+    sourceIp: string;
+  } | null>(null);
+  const [pairStatusMsg, setPairStatusMsg] = useState<string | null>(null);
+
+  // Laptop Inbound Requests Banner
+  const [inboundRequests, setInboundRequests] = useState<InboundPairRequestInfo[]>([]);
 
   const offline = browserOffline || cachedData;
 
@@ -132,9 +155,79 @@ export function App() {
     }
   }, []);
 
+  // Support 1-click pairing deep-link (`/?pair=wrp_pair_...`) and initial project scan
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const pairFromQuery = searchParams.get("pair");
+    if (pairFromQuery) {
+      void completePairing(pairFromQuery)
+        .then((res) => {
+          setStoredToken(res.bearer_token);
+          window.history.replaceState({}, "", "/");
+          return loadProjectsList();
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : "Failed to redeem pairing link");
+          void loadProjectsList();
+        });
+      return;
+    }
     void loadProjectsList();
   }, [loadProjectsList]);
+
+  // Phone: poll waiting inbound pair request until approved or rejected
+  useEffect(() => {
+    if (!waitingPair) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void pollDevicePairRequest(waitingPair.requestId, waitingPair.secret)
+        .then((res) => {
+          if (!active) return;
+          if (res.status === "approved" && res.bearer_token) {
+            setStoredToken(res.bearer_token);
+            setWaitingPair(null);
+            setPairStatusMsg(null);
+            setAuthRequired(false);
+            setActiveTab("chat");
+            void loadProjectsList();
+          } else if (res.status === "rejected") {
+            setWaitingPair(null);
+            setPairStatusMsg("Pairing request was rejected on the host.");
+          }
+        })
+        .catch(() => {
+          // Keep polling until expiry or explicit cancel.
+        });
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [waitingPair, loadProjectsList]);
+
+  // Authenticated Host: lightly poll for pending mobile access requests
+  useEffect(() => {
+    if (authRequired || offline || loadingProjects) {
+      setInboundRequests([]);
+      return;
+    }
+    let active = true;
+    const checkRequests = () => {
+      void fetchPendingPairRequests()
+        .then((reqs) => {
+          if (active) setInboundRequests(reqs);
+        })
+        .catch(() => {
+          // Non-control devices won't see inbound requests.
+        });
+    };
+    checkRequests();
+    const timer = window.setInterval(checkRequests, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authRequired, offline, loadingProjects]);
 
   useEffect(() => {
     if (!selectedProject) {
@@ -173,6 +266,42 @@ export function App() {
       cancelled = true;
     };
   }, [selectedProject, cachedData]);
+
+  async function handleRequestAccess() {
+    setError(null);
+    setPairStatusMsg(null);
+    try {
+      const res = await requestDevicePairing(requestName.trim() || "Mobile Device");
+      setWaitingPair({
+        requestId: res.request_id,
+        secret: res.request_secret,
+        sourceIp: res.source_ip,
+      });
+      setPairStatusMsg(
+        `Waiting for 1-click approval on your laptop (${res.source_ip})...`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to request access");
+    }
+  }
+
+  async function handleApproveInbound(requestId: string, bindIp: boolean) {
+    try {
+      await approvePairRequest(requestId, bindIp);
+      setInboundRequests((prev) => prev.filter((r) => r.request_id !== requestId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to approve device");
+    }
+  }
+
+  async function handleRejectInbound(requestId: string) {
+    try {
+      await rejectPairRequest(requestId);
+      setInboundRequests((prev) => prev.filter((r) => r.request_id !== requestId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reject device");
+    }
+  }
 
   async function handleCreateThread(workflowKey?: string | null) {
     if (!selectedProject || offline || creatingThread) return;
@@ -521,12 +650,58 @@ export function App() {
         </div>
       )}
 
+      {inboundRequests.length > 0 && (
+        <div className="shrink-0 space-y-1.5 border-b border-amber-300 bg-amber-50 px-4 py-2 dark:border-amber-500/40 dark:bg-amber-500/10">
+          {inboundRequests.map((req) => (
+            <div
+              key={req.request_id}
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-4 w-4 shrink-0" weight="duotone" />
+                <span>
+                  <strong>{req.device_name}</strong> (
+                  <span className="font-mono">{req.source_ip}</span>) wants to pair
+                  with this workspace
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleApproveInbound(req.request_id, true)}
+                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-emerald-400"
+                >
+                  <CheckCircle className="h-3.5 w-3.5" weight="fill" />
+                  Approve (Lock IP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApproveInbound(req.request_id, false)}
+                  className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                >
+                  Approve (Any IP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRejectInbound(req.request_id)}
+                  aria-label="Reject pairing request"
+                  className="rounded p-1 text-rose-600 hover:bg-rose-100 dark:text-rose-400 dark:hover:bg-rose-500/20"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {authRequired && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-300 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
           <div className="flex items-center gap-2">
             <LockKey className="h-4 w-4 shrink-0" />
             <span>
-              Device authentication required. Pair this device via a host pairing code.
+              Device authentication required. Request 1-click approval from your
+              laptop or enter a pairing code.
             </span>
           </div>
           <button
@@ -534,7 +709,7 @@ export function App() {
             onClick={() => setActiveTab("settings")}
             className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-800 hover:bg-rose-100 dark:border-rose-400/40 dark:bg-rose-500/20 dark:text-rose-100 dark:hover:bg-rose-500/30"
           >
-            Open Pairing Settings
+            Manual Code
           </button>
         </div>
       )}
@@ -562,7 +737,70 @@ export function App() {
             (activeTab === "projects" &&
               typeof window !== "undefined" &&
               window.innerWidth >= 768)) &&
-            (selectedProject && selectedThreadId ? (
+            (authRequired ? (
+              <div className="flex h-full items-center justify-center p-6">
+                <div className="w-full max-w-md space-y-4 rounded-xl border border-zinc-200 bg-white p-6 text-center shadow-sm dark:border-zinc-800/80 dark:bg-zinc-900/50">
+                  <LockKey
+                    className="mx-auto h-7 w-7 text-emerald-500 dark:text-emerald-400"
+                    weight="duotone"
+                  />
+                  <div>
+                    <h2 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                      Pair This Device
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-500">
+                      Request access in one tap — no IP lookup or copy-paste
+                      required. Just click Approve on your laptop.
+                    </p>
+                  </div>
+
+                  {waitingPair ? (
+                    <div className="space-y-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-800 dark:text-emerald-200">
+                      <p>{pairStatusMsg}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWaitingPair(null);
+                          setPairStatusMsg(null);
+                        }}
+                        className="rounded border border-zinc-300 bg-white px-3 py-1 text-[11px] text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {pairStatusMsg && (
+                        <p className="text-xs text-rose-600 dark:text-rose-400">
+                          {pairStatusMsg}
+                        </p>
+                      )}
+                      <input
+                        type="text"
+                        value={requestName}
+                        onChange={(e) => setRequestName(e.target.value)}
+                        placeholder="Device name (e.g. My Phone)"
+                        className="w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleRequestAccess()}
+                        className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-xs font-medium text-zinc-950 transition-colors hover:bg-emerald-400"
+                      >
+                        Request Access from Laptop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("settings")}
+                        className="w-full rounded-lg border border-zinc-200 px-4 py-1.5 text-xs text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      >
+                        Or Paste Pairing Code Manually
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : selectedProject && selectedThreadId ? (
               <ChatWorkspace
                 project={selectedProject}
                 threadId={selectedThreadId}
@@ -671,6 +909,11 @@ export function App() {
               projectsDir={projectsDir}
               theme={theme}
               onToggleTheme={toggleTheme}
+              onPaired={() => {
+                setAuthRequired(false);
+                setActiveTab("chat");
+                void loadProjectsList();
+              }}
             />
           )}
         </main>

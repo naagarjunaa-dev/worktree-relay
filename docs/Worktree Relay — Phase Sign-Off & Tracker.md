@@ -10,7 +10,7 @@ This document tracks phase completion, automated verification results, manual ho
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0: Integration Spike** | Rust supervisor (`supervisor-rs`), SQLite WAL & state machine (`relay-py`), `GIT_INDEX_FILE` snapshots, `HANDOFF.md`, loopback credential proxy, 6 provider adapters | `cargo clippy` (0 warnings), `cargo test` (5 unit + 3 integration passed), `ruff check` (passed), `pytest` (7 passed) | Pending host `bwrap` + `systemd-run --user` smoke check | **Ready for Host Sign-Off** |
 | **Phase 1: Local Harness** | `SKILL.md` discovery & capability gating, check runner, FastAPI control-plane routes, role config wiring, `local_only` end-to-end harness | `ruff check` (passed), `pytest` (10 passed) | Pending host `uvicorn` + `bwrap` check smoke test | **Ready for Host Sign-Off** |
-| **Phase 2: Mobile MVP & Workspace Studio** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff & diff PWA (`web/`), Workspace Project Scanner/Creator, visual BPMN Studio (`@xyflow/react`), Chat-first threads (`feature`/`bugfix`/direct + 1-click merge), deterministic `SKILL.md` auto-picker | `cargo test` (9 passed), `ruff check` (passed), `pytest` (13 passed), `npm test` (2 passed), `npm run build` (passed) | Pending WireGuard + Caddy mobile approval & lock-screen push check | **Ready for Host Sign-Off** |
+| **Phase 2: Mobile MVP & Workspace Studio** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff & diff PWA (`web/`), Workspace Project Scanner/Creator, visual BPMN Studio (`@xyflow/react`), Chat-first threads (`feature`/`bugfix`/direct + 1-click merge), deterministic `SKILL.md` auto-picker | `cargo test` (9 passed), `ruff check` (passed), `pytest` (14 passed on host w/ live `bwrap` + `supervisor-rs`), `npm test` (2 passed), `npm run build` (passed) | Pending WireGuard + Caddy mobile approval & lock-screen push check | **Ready for Host Sign-Off** |
 | **Phase 3: Team Pilot** | Ownership rules, `PR_EVIDENCE_<job_id>.md` workflow, opt-in automatic Free-first fallback, UI before/after screenshot review | Not started | Not started | **Planned** |
 
 ---
@@ -112,11 +112,12 @@ This document tracks phase completion, automated verification results, manual ho
   * `src/relay_py/engine/skills.py` — Deterministic zero-cost `SKILL.md` auto-picker matching repository stack + prompt tokens with policy/capability filtering.
   * `src/relay_py/db/`, `engine/worktree.py`, `engine/orchestrator.py`, `api/routes_threads.py` — Persistent `chat_threads`/`chat_messages`, BPMN workflow step runner with check retry loops, direct quick-fix mode in isolated worktree, bug-intent detector, and 1-click `merge_worktree_to_branch()`.
   * `tests/test_projects_workflows_and_threads.py` — End-to-end backend tests covering project scan/creation, skill auto-picking, feature/bugfix/direct execution, check retries, and merge.
+  * `tests/test_live_stack_e2e.py` — Full-stack live host E2E test spawning compiled `supervisor-rs` binary over Unix socket with `bwrap`, `systemd-run --user`, `--unshare-net` probe, real Git worktrees, `SKILL.md` auto-pick, WireGuard device pairing/revocation, generic push, merge, and `web/dist/` static cache-control verification.
 
 ### Automated Verification Ledger
 * `cargo test --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml` — **Passed** (6 unit tests, 3 integration tests).
 * `uv --project /mnt/Data/projects/worktree-relay/relay-py run ruff check /mnt/Data/projects/worktree-relay/relay-py/src /mnt/Data/projects/worktree-relay/relay-py/tests` — **Passed** (`All checks passed!`).
-* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed** (13 tests).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed on host** (`14 passed in 35.20s` with real `bwrap` & `supervisor-rs`; inside container sandbox `13 passed, 1 skipped` due to nested user-namespace restriction).
 * `npm --prefix /mnt/Data/projects/worktree-relay/web test && npm --prefix /mnt/Data/projects/worktree-relay/web run build` — **Passed** (2 Vitest tests + `tsc -b && vite build` producing `web/dist/`).
 
 ### Manual Host-Shell Sign-Off Checklist (Phase 2)
@@ -132,11 +133,12 @@ This document tracks phase completion, automated verification results, manual ho
 
 ---
 
-## Phase 3 — Team Pilot (Upcoming)
+## Phase 3 — Team Pilot & Future Domain / Control Plane (Upcoming)
 
 ### Exit Criteria
 * [ ] Team ownership rules and `PR_EVIDENCE_<job_id>.md` end-to-end bundle generation.
 * [ ] Opt-in automatic Free-first fallback verification.
 * [ ] UI before/after screenshot review workflow.
+* [ ] Custom domain HTTPS + self-hosted Headscale/DERP control plane (`vpn.yourdomain.com` with automated Let's Encrypt TLS certificates, replacing internal CA / plain WireGuard hub when ready).
 
 **Phase 3 Sign-Off:** _Pending_

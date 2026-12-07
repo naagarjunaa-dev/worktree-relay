@@ -667,6 +667,28 @@ class JobOrchestrator:
             user_approved_metered=user_approved_metered,
         )
 
+    def _build_role_override(
+        self,
+        *,
+        repo_path: str,
+        role_key: str,
+        runtime: str | None,
+        model: str | None,
+        account: str | None,
+    ) -> dict[str, Any] | None:
+        rt = (runtime or "").strip()
+        md = (model or "").strip()
+        if not (rt and md):
+            return None
+        ac = (account or "").strip()
+        if not ac:
+            base = resolve_policy(
+                repo_path=repo_path,
+                personal_config_path=self.settings.personal_config_path,
+            )
+            ac = base.allowed_accounts[0] if base.allowed_accounts else "default"
+        return {"roles": {role_key: {"runtime": rt, "model": md, "account": ac}}}
+
     async def _run_direct_turn(
         self,
         *,
@@ -685,15 +707,17 @@ class JobOrchestrator:
             device_id=device_id,
             reason=f"Direct mode fix authorized by {device_id}: {prompt[:160]}",
         )
-        run_override: dict[str, Any] = {}
-        if runtime and model and account:
-            run_override["roles"] = {
-                "implement": {"runtime": runtime, "model": model, "account": account}
-            }
+        run_override = self._build_role_override(
+            repo_path=job.repo_path,
+            role_key="implement",
+            runtime=runtime,
+            model=model,
+            account=account,
+        )
         policy = resolve_policy(
             repo_path=job.repo_path,
             personal_config_path=self.settings.personal_config_path,
-            run_override=run_override or None,
+            run_override=run_override,
         )
         route = await select_route(
             stage="IMPLEMENTING",
@@ -836,16 +860,18 @@ class JobOrchestrator:
                 node_rt = str(current_node.config.get("runtime", "")).strip() or runtime_override
                 node_md = str(current_node.config.get("model", "")).strip() or model_override
                 node_ac = str(current_node.config.get("account", "")).strip() or account_override
-                run_override: dict[str, Any] = {}
-                if node_rt and node_md and node_ac:
-                    run_override["roles"] = {
-                        role_key: {"runtime": node_rt, "model": node_md, "account": node_ac}
-                    }
+                run_override = self._build_role_override(
+                    repo_path=current_job.repo_path,
+                    role_key=role_key,
+                    runtime=node_rt,
+                    model=node_md,
+                    account=node_ac,
+                )
 
                 policy = resolve_policy(
                     repo_path=current_job.repo_path,
                     personal_config_path=self.settings.personal_config_path,
-                    run_override=run_override or None,
+                    run_override=run_override,
                 )
                 route = await select_route(
                     stage=stage,

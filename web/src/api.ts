@@ -2,6 +2,7 @@ import type {
   ChatMessageRecord,
   ChatThreadSummary,
   DeviceInfo,
+  InboundPairRequestInfo,
   JobRecord,
   ProjectSummary,
   ProvidersResponse,
@@ -385,13 +386,72 @@ export async function fetchDevices(): Promise<DeviceInfo[]> {
 
 export async function startPairing(params: {
   name: string;
-  wireguard_ip: string;
+  wireguard_ip?: string;
   permissions: string[];
-}): Promise<{ pair_code: string; expires_at: string }> {
+}): Promise<{ pair_code: string; expires_at: string; wireguard_ip: string }> {
   return requestJson("/api/devices/pair/start", {
     method: "POST",
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      wireguard_ip: params.wireguard_ip?.trim() || "auto",
+    }),
   });
+}
+
+export async function requestDevicePairing(name: string): Promise<{
+  request_id: string;
+  request_secret: string;
+  source_ip: string;
+  status: string;
+  expires_at: string;
+}> {
+  return requestJson("/api/devices/pair/request", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function pollDevicePairRequest(
+  requestId: string,
+  secret: string,
+): Promise<{
+  request_id: string;
+  status: "pending" | "approved" | "rejected";
+  device?: DeviceInfo;
+  bearer_token?: string;
+}> {
+  return requestJson(`/api/devices/pair/request/${encodeURIComponent(requestId)}`, {
+    headers: { "X-Pair-Secret": secret },
+  });
+}
+
+export async function fetchPendingPairRequests(): Promise<InboundPairRequestInfo[]> {
+  const res = await requestJson<{ requests: InboundPairRequestInfo[] }>(
+    "/api/devices/pair/requests",
+  );
+  return res.requests;
+}
+
+export async function approvePairRequest(
+  requestId: string,
+  bindIp: boolean,
+): Promise<{ request_id: string; status: string; device: DeviceInfo }> {
+  return requestJson(
+    `/api/devices/pair/requests/${encodeURIComponent(requestId)}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify({ bind_ip: bindIp }),
+    },
+  );
+}
+
+export async function rejectPairRequest(
+  requestId: string,
+): Promise<{ request_id: string; status: string }> {
+  return requestJson(
+    `/api/devices/pair/requests/${encodeURIComponent(requestId)}/reject`,
+    { method: "POST" },
+  );
 }
 
 export async function completePairing(

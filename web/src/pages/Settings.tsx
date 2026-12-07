@@ -1,26 +1,33 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import {
   BellRinging,
+  CheckCircle,
+  Copy,
   Cpu,
   Devices,
   FolderOpen,
   Key,
+  Moon,
   ShieldCheck,
   Sun,
-  Moon,
+  UserCheck,
+  X,
 } from "@phosphor-icons/react";
 import {
+  approvePairRequest,
   completePairing,
   fetchDevices,
+  fetchPendingPairRequests,
   fetchProviders,
   fetchVapidPublicKey,
   getStoredToken,
+  rejectPairRequest,
   revokeDevice,
   savePushSubscription,
   setStoredToken,
   startPairing,
 } from "../api";
-import type { DeviceInfo, ProvidersResponse } from "../types";
+import type { DeviceInfo, InboundPairRequestInfo, ProvidersResponse } from "../types";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -38,17 +45,21 @@ export function Settings({
   projectsDir,
   theme = "dark",
   onToggleTheme,
+  onPaired,
 }: {
   offline: boolean;
   projectsDir?: string;
   theme?: "dark" | "light";
   onToggleTheme?: () => void;
+  onPaired?: () => void;
 }) {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<InboundPairRequestInfo[]>([]);
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [pairName, setPairName] = useState("Mobile Phone");
-  const [pairIp, setPairIp] = useState("10.100.0.2");
+  const [pairIp, setPairIp] = useState("auto");
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [hasToken, setHasToken] = useState(() => Boolean(getStoredToken()));
   const [message, setMessage] = useState<string | null>(null);
@@ -58,9 +69,14 @@ export function Settings({
     if (offline) return;
     setError(null);
     try {
-      const [devs, prov] = await Promise.all([fetchDevices(), fetchProviders()]);
+      const [devs, prov, reqs] = await Promise.all([
+        fetchDevices(),
+        fetchProviders(),
+        fetchPendingPairRequests().catch(() => [] as InboundPairRequestInfo[]),
+      ]);
       setDevices(devs);
       setProviders(prov);
+      setPendingRequests(reqs);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load settings");
     }
@@ -76,7 +92,7 @@ export function Settings({
     try {
       const res = await startPairing({
         name: pairName,
-        wireguard_ip: pairIp,
+        wireguard_ip: pairIp.trim() || "auto",
         permissions: ["read", "approve", "control", "switch_account"],
       });
       setGeneratedCode(res.pair_code);
@@ -94,6 +110,7 @@ export function Settings({
       setHasToken(true);
       setRedeemCode("");
       setMessage(`Paired as ${res.device.name} (${res.device.wireguard_ip})`);
+      onPaired?.();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to redeem pairing code");
@@ -125,6 +142,21 @@ export function Settings({
     }
   }
 
+  async function copyToClipboard(label: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedText(label);
+      setTimeout(() => setCopiedText(null), 2000);
+    } catch {
+      // Clipboard API may be unavailable on non-HTTPS origins.
+    }
+  }
+
+  const pairLink =
+    generatedCode && typeof window !== "undefined"
+      ? `${window.location.origin}/?pair=${encodeURIComponent(generatedCode)}`
+      : null;
+
   return (
     <div className="h-full overflow-y-auto bg-zinc-50 p-4 sm:p-6 dark:bg-zinc-950">
       <div className="mx-auto max-w-4xl space-y-5">
@@ -134,7 +166,7 @@ export function Settings({
               Workspace &amp; Device Settings
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Configure appearance, WireGuard device pairing, Web Push gates, and inspect CLI providers.
+              Configure appearance, 1-click device pairing, Web Push gates, and CLI providers.
             </p>
           </div>
           {onToggleTheme && (
@@ -167,6 +199,73 @@ export function Settings({
           <div className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
             {error}
           </div>
+        )}
+
+        {pendingRequests.length > 0 && (
+          <section className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-500/40 dark:bg-amber-500/10">
+            <div className="flex items-center gap-2 text-xs font-medium text-amber-900 dark:text-amber-300">
+              <UserCheck className="h-4 w-4" weight="duotone" />
+              <span>Pending Mobile Access Requests ({pendingRequests.length})</span>
+            </div>
+            <div className="space-y-2">
+              {pendingRequests.map((req) => (
+                <div
+                  key={req.request_id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white p-3 text-xs dark:border-amber-500/30 dark:bg-zinc-950"
+                >
+                  <div>
+                    <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                      {req.device_name}{" "}
+                      <span className="font-mono text-zinc-500">({req.source_ip})</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      Requests full workspace pairing
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={offline}
+                      onClick={() =>
+                        void approvePairRequest(req.request_id, true).then(() => {
+                          setMessage(`Approved ${req.device_name} (pinned to ${req.source_ip})`);
+                          return load();
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-medium text-zinc-950 hover:bg-emerald-400"
+                    >
+                      <CheckCircle className="h-3.5 w-3.5" weight="fill" />
+                      Approve (Lock IP)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={offline}
+                      onClick={() =>
+                        void approvePairRequest(req.request_id, false).then(() => {
+                          setMessage(`Approved ${req.device_name} (roaming / any IP)`);
+                          return load();
+                        })
+                      }
+                      className="rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      Approve (Any IP)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={offline}
+                      onClick={() =>
+                        void rejectPairRequest(req.request_id).then(() => load())
+                      }
+                      className="rounded-md border border-rose-300 p-1 text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                      aria-label="Reject request"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
 
         {projectsDir && (
@@ -234,10 +333,48 @@ export function Settings({
 
         {/* Generate Pairing Code */}
         <section className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800/80 dark:bg-zinc-900/40">
-          <div className="flex items-center gap-2 text-xs font-medium text-zinc-900 dark:text-zinc-200">
-            <ShieldCheck className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
-            <span>Generate Pairing Code (Host/Admin)</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-zinc-900 dark:text-zinc-200">
+              <ShieldCheck className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+              <span>Generate Pairing Code / Link (Host)</span>
+            </div>
+            <div className="flex items-center gap-1 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPairIp("auto")}
+                className={`rounded px-2 py-0.5 ${
+                  pairIp === "auto"
+                    ? "bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300"
+                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                Auto IP
+              </button>
+              <button
+                type="button"
+                onClick={() => setPairIp("any")}
+                className={`rounded px-2 py-0.5 ${
+                  pairIp === "any"
+                    ? "bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300"
+                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                Any IP (Roaming)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPairIp("10.100.0.2")}
+                className={`rounded px-2 py-0.5 ${
+                  pairIp === "10.100.0.2"
+                    ? "bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300"
+                    : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                }`}
+              >
+                WireGuard (10.100.0.2)
+              </button>
+            </div>
           </div>
+
           <form onSubmit={handleStartPair} className="grid gap-2 sm:grid-cols-3">
             <input
               type="text"
@@ -252,8 +389,8 @@ export function Settings({
               value={pairIp}
               onChange={(e) => setPairIp(e.target.value)}
               disabled={offline}
-              placeholder="WireGuard IP (e.g. 10.100.0.2)"
-              className="rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+              placeholder="auto, any, or 10.100.0.2"
+              className="rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
             />
             <button
               type="submit"
@@ -263,9 +400,37 @@ export function Settings({
               Generate Code
             </button>
           </form>
+
           {generatedCode && (
-            <div className="break-all rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-emerald-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-emerald-300">
-              {generatedCode}
+            <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="flex items-center justify-between gap-2">
+                <span className="break-all font-mono text-emerald-700 dark:text-emerald-300">
+                  {generatedCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard("code", generatedCode)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-zinc-300 px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedText === "code" ? "Copied" : "Copy Code"}
+                </button>
+              </div>
+              {pairLink && (
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                  <span className="truncate font-mono text-[11px] text-zinc-500">
+                    {pairLink}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyToClipboard("link", pairLink)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-zinc-300 px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copiedText === "link" ? "Copied" : "Copy Link"}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

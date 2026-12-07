@@ -223,7 +223,14 @@ pub fn build_sandbox_command(params: &RunSandboxedParams) -> Result<SandboxComma
         SANDBOX_WORKDIR.to_owned(),
         "--unshare-pid".to_owned(),
         "--die-with-parent".to_owned(),
+        "--clearenv".to_owned(),
     ]);
+
+    for (key, value) in &env {
+        args.push("--setenv".to_owned());
+        args.push(key.clone());
+        args.push(value.clone());
+    }
 
     if let Some(profile) = params.cli_auth_profile
         && let Some(home) = host_home_dir()

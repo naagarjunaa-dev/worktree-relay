@@ -171,6 +171,15 @@ export interface DeviceInfo {
   revoked_at: string | null;
 }
 
+export interface InboundPairRequestInfo {
+  request_id: string;
+  device_name: string;
+  source_ip: string;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  expires_at: string;
+}
+
 export interface ProviderModel {
   runtime_id: string;
   model_id: string;

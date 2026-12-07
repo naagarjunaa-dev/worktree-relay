@@ -273,4 +273,43 @@ async def test_mobile_pairing_revocation_wireguard_ip_diff_and_generic_push(
             manifest_resp = await client.get("/manifest.webmanifest")
             assert manifest_resp.status_code == 200
 
+        # 1-Click Inbound Pairing Request (no manual IP entry on host):
+        inbound = await client.post(
+            "/api/devices/pair/request",
+            headers={"X-Forwarded-For": "192.168.31.77"},
+            json={"name": "LAN Phone"},
+        )
+        assert inbound.status_code == 201
+        req_id = inbound.json()["request_id"]
+        req_secret = inbound.json()["request_secret"]
+        assert inbound.json()["source_ip"] == "192.168.31.77"
+
+        listed_reqs = await client.get("/api/devices/pair/requests")
+        assert listed_reqs.status_code == 200
+        assert any(r["request_id"] == req_id for r in listed_reqs.json()["requests"])
+
+        approved_inbound = await client.post(
+            f"/api/devices/pair/requests/{req_id}/approve",
+            json={"bind_ip": False},
+        )
+        assert approved_inbound.status_code == 200
+
+        polled = await client.get(
+            f"/api/devices/pair/request/{req_id}",
+            headers={"X-Pair-Secret": req_secret},
+        )
+        assert polled.status_code == 200
+        assert polled.json()["status"] == "approved"
+        roaming_token = polled.json()["bearer_token"]
+
+        # Roaming ("any" IP) token works even when phone switches IP (e.g. Wi-Fi -> cellular).
+        me_roam = await client.get(
+            "/api/devices/me",
+            headers={
+                "Authorization": f"Bearer {roaming_token}",
+                "X-Forwarded-For": "10.100.0.99",
+            },
+        )
+        assert me_roam.status_code == 200
+
     await upstream_http.aclose()

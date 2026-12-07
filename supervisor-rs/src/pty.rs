@@ -112,6 +112,14 @@ async fn spawn_piped_attempt(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
+    if backend == CgroupBackend::SystemdUser {
+        for var in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
+            if let Some(val) = std::env::var_os(var) {
+                std_cmd.env(var, val);
+            }
+        }
+    }
+
     if backend == CgroupBackend::ProcessGroupFallback {
         // SAFETY: setsid() is async-signal-safe and isolates the child in its own session/pgid.
         unsafe {
@@ -302,6 +310,13 @@ async fn spawn_pty_attempt(
     cmd.env_clear();
     for (k, v) in &env {
         cmd.env(k, v);
+    }
+    if backend == CgroupBackend::SystemdUser {
+        for var in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
+            if let Some(val) = std::env::var_os(var) {
+                cmd.env(var, val);
+            }
+        }
     }
 
     let mut child = pair.slave.spawn_command(cmd)?;

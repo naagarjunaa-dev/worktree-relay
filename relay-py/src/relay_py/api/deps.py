@@ -17,7 +17,7 @@ from relay_py.routing.proxy import LoopbackCredentialProxy
 
 if TYPE_CHECKING:
     from relay_py.api.push import PushService
-    from relay_py.api.routes_devices import PendingPairing
+    from relay_py.api.routes_devices import InboundPairRequest, PendingPairing
 
 LOCAL_DESKTOP_DEVICE_ID = "local-desktop"
 
@@ -34,6 +34,7 @@ class AppContainer:
     orchestrator: JobOrchestrator
     push_service: PushService
     pending_pairings: dict[str, PendingPairing] = field(default_factory=dict)
+    inbound_pair_requests: dict[str, InboundPairRequest] = field(default_factory=dict)
 
 
 def get_container(request: Request) -> AppContainer:
@@ -81,7 +82,7 @@ async def get_acting_device(
             )
         if (
             effective_ip not in {"127.0.0.1", "::1", "testclient", ""}
-            and device.wireguard_ip not in {"127.0.0.1", "::1"}
+            and device.wireguard_ip not in {"127.0.0.1", "::1", "any"}
             and effective_ip != device.wireguard_ip
         ):
             raise HTTPException(
