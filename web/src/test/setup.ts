@@ -41,3 +41,17 @@ if (typeof globalThis.ResizeObserver === "undefined") {
     configurable: true,
   });
 }
+
+if (typeof URL.createObjectURL !== "function") {
+  Object.defineProperty(URL, "createObjectURL", {
+    value: () => "blob:mock-object-url",
+    configurable: true,
+  });
+}
+
+if (typeof URL.revokeObjectURL !== "function") {
+  Object.defineProperty(URL, "revokeObjectURL", {
+    value: () => {},
+    configurable: true,
+  });
+}

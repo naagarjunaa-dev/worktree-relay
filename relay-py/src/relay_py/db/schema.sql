@@ -128,3 +128,29 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_threads_project ON chat_threads(project_path, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_thread ON chat_messages(thread_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS owner_signoffs (
+    signoff_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+    owner_handle TEXT NOT NULL,
+    device_id TEXT NOT NULL REFERENCES devices(device_id),
+    snapshot_sha TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS screenshots (
+    screenshot_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+    phase TEXT NOT NULL CHECK (phase IN ('before', 'after')),
+    label TEXT NOT NULL,
+    snapshot_sha TEXT NOT NULL,
+    viewport TEXT NOT NULL DEFAULT '1280x800',
+    source TEXT NOT NULL DEFAULT 'upload',
+    mime_type TEXT NOT NULL DEFAULT 'image/png',
+    file_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_owner_signoffs_job ON owner_signoffs(job_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_screenshots_job ON screenshots(job_id, created_at ASC);

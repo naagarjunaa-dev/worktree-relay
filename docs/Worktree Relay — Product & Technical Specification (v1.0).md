@@ -140,10 +140,19 @@ Every runtime adapter implements four core methods:
 
 # **Future Enhancements**
 
-* Verifying plan nodes using models.  
-* Model suggestions for each role in an optimistic way.  
-* Token Monitor.  
-* Utilization of Google's Elephant-gold fish model.  
-* Monthly model availability checks (verifying if models are expired or not) and updating the list in the DB.  
-* An interactive feature for users to read and review the plan.  
-* Security related configuration
+* **Local Model Thermal Telemetry & Unload / Shutdown Controls:** Monitor live CPU/GPU temperature (Linux `/sys/class/thermal`, `nvidia-smi` / `rocm-smi`) and RAM/VRAM + CPU/GPU usage whenever a local model runtime (Ollama, `llama.cpp`, vLLM) is active, and expose explicit controls to unload weights (`keep_alive=0` / `/api/generate`) or cleanly stop the local inference server from both desktop and mobile PWA.
+* **Custom Role-to-Role Workflows & Task Decomposition:** Let users design custom BPMN/DAG workflows with user-defined roles, per-role instructions, and explicit typed handoff contracts — for example: **Senior Architect** (analyzes specification → produces architecture & tech-stack handoff) → **Architect Reviewer** (audits architecture & ADRs) → **Senior Developer** (validates final design, authors implementation plan, and decomposes work into discrete sub-tasks) → **Junior Developer** (executes each task, runs required tests, and hands off verified snapshots).
+* **Human-Friendly Review UX & Open-Source Local TTS Narration:** Make human review gates (`AWAITING_PLAN_APPROVAL`, diff/ownership/PR evidence reviews) clearer and easier to digest with plain-language change summaries, risk/impact callouts, interactive plan reading, and optional offline open-source Text-to-Speech narration using [`rhasspy/piper`](https://github.com/rhasspy/piper) (fast CPU/edge ONNX voices) or [`hexgrad/kokoro`](https://github.com/hexgrad/kokoro) (82M-parameter Apache-2.0 neural TTS) so plans and handoffs can be reviewed hands-free.
+* **Open-Source Spec-Driven Development (`spec-kit` & Ecosystem Integrations):** Adopt or bridge proven open-source spec/multi-role frameworks into Worktree Relay's project scaffolding and workflow templates:
+  * [`github/spec-kit`](https://github.com/github/spec-kit) — Standardized `Constitution → Specify → Plan → Tasks → Implement` Markdown pipeline (`constitution.md`, `spec.md`, `plan.md`, `tasks.md`) mapping directly to Worktree Relay stages and human approval gates.
+  * [`Fission-AI/OpenSpec`](https://github.com/Fission-AI/OpenSpec) — Lightweight delta-spec management suited for iterative brownfield codebases.
+  * [`spec-kitty/spec-kitty`](https://github.com/spec-kitty/spec-kitty) — `spec → plan → tasks` patterns explicitly paired with Git worktree isolation.
+  * [`bmad-code-org/BMAD-METHOD`](https://github.com/bmad-code-org/BMAD-METHOD) — Structured Agile multi-role persona templates (Analyst, Architect, PM, Scrum Master, Developer, QA) useful for custom workflow role presets.
+* **Domain & Mesh Control Plane:** Optional custom domain HTTPS + self-hosted Headscale/DERP control plane (`vpn.yourdomain.com` with automated Let's Encrypt TLS certificates), replacing internal CA / plain WireGuard hub when needed.
+* **Verifying plan nodes using models.**
+* **Model suggestions for each role in an optimistic way.**
+* **Token Monitor.**
+* **Utilization of Google's Elephant-gold fish model.**
+* **Monthly model availability checks** (verifying if models are expired or not and updating the list in the DB).
+* **An interactive feature for users to read and review the plan.**
+* **Security related configuration.**

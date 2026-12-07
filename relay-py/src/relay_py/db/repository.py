@@ -127,6 +127,31 @@ class ChatMessageRecord:
     created_at: str
 
 
+@dataclass(frozen=True)
+class OwnerSignoffRecord:
+    signoff_id: str
+    job_id: str
+    owner_handle: str
+    device_id: str
+    snapshot_sha: str
+    note: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class ScreenshotRecord:
+    screenshot_id: str
+    job_id: str
+    phase: str
+    label: str
+    snapshot_sha: str
+    viewport: str
+    source: str
+    mime_type: str
+    file_path: str
+    created_at: str
+
+
 def _row_to_job(row: aiosqlite.Row) -> JobRecord:
     return JobRecord(
         job_id=row["job_id"],
@@ -923,6 +948,137 @@ class RelayRepository:
             )
             for row in rows
         ]
+
+    async def record_owner_signoff(
+        self,
+        *,
+        job_id: str,
+        owner_handle: str,
+        device_id: str,
+        snapshot_sha: str,
+        note: str = "",
+        signoff_id: str | None = None,
+    ) -> OwnerSignoffRecord:
+        sid = signoff_id or f"sign_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO owner_signoffs (
+                signoff_id, job_id, owner_handle, device_id, snapshot_sha, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sid, job_id, owner_handle, device_id, snapshot_sha, note, now),
+        )
+        await self.conn.commit()
+        return OwnerSignoffRecord(
+            signoff_id=sid,
+            job_id=job_id,
+            owner_handle=owner_handle,
+            device_id=device_id,
+            snapshot_sha=snapshot_sha,
+            note=note,
+            created_at=now,
+        )
+
+    async def list_owner_signoffs(self, job_id: str) -> list[OwnerSignoffRecord]:
+        async with self.conn.execute(
+            "SELECT * FROM owner_signoffs WHERE job_id = ? ORDER BY created_at DESC",
+            (job_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            OwnerSignoffRecord(
+                signoff_id=row["signoff_id"],
+                job_id=row["job_id"],
+                owner_handle=row["owner_handle"],
+                device_id=row["device_id"],
+                snapshot_sha=row["snapshot_sha"],
+                note=row["note"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    async def record_screenshot(
+        self,
+        *,
+        job_id: str,
+        phase: str,
+        label: str,
+        snapshot_sha: str,
+        viewport: str,
+        source: str,
+        mime_type: str,
+        file_path: str,
+        screenshot_id: str | None = None,
+    ) -> ScreenshotRecord:
+        scid = screenshot_id or f"shot_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        await self.conn.execute(
+            """
+            INSERT INTO screenshots (
+                screenshot_id, job_id, phase, label, snapshot_sha,
+                viewport, source, mime_type, file_path, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (scid, job_id, phase, label, snapshot_sha, viewport, source, mime_type, file_path, now),
+        )
+        await self.conn.commit()
+        return ScreenshotRecord(
+            screenshot_id=scid,
+            job_id=job_id,
+            phase=phase,
+            label=label,
+            snapshot_sha=snapshot_sha,
+            viewport=viewport,
+            source=source,
+            mime_type=mime_type,
+            file_path=file_path,
+            created_at=now,
+        )
+
+    async def list_screenshots(self, job_id: str) -> list[ScreenshotRecord]:
+        async with self.conn.execute(
+            "SELECT * FROM screenshots WHERE job_id = ? ORDER BY created_at ASC",
+            (job_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            ScreenshotRecord(
+                screenshot_id=row["screenshot_id"],
+                job_id=row["job_id"],
+                phase=row["phase"],
+                label=row["label"],
+                snapshot_sha=row["snapshot_sha"],
+                viewport=row["viewport"],
+                source=row["source"],
+                mime_type=row["mime_type"],
+                file_path=row["file_path"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    async def get_screenshot(self, screenshot_id: str) -> ScreenshotRecord:
+        async with self.conn.execute(
+            "SELECT * FROM screenshots WHERE screenshot_id = ?",
+            (screenshot_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise NotFoundError(f"screenshot not found: {screenshot_id}")
+        return ScreenshotRecord(
+            screenshot_id=row["screenshot_id"],
+            job_id=row["job_id"],
+            phase=row["phase"],
+            label=row["label"],
+            snapshot_sha=row["snapshot_sha"],
+            viewport=row["viewport"],
+            source=row["source"],
+            mime_type=row["mime_type"],
+            file_path=row["file_path"],
+            created_at=row["created_at"],
+        )
 
     async def _raise_missing_or_version_conflict(
         self, job_id: str, expected_state_version: int

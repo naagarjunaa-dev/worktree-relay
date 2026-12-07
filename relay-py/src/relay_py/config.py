@@ -47,12 +47,17 @@ class RelaySettings:
     def artifacts_dir(self) -> Path:
         return self.data_dir / "artifacts"
 
+    @property
+    def screenshots_dir(self) -> Path:
+        return self.data_dir / "screenshots"
+
     def ensure_dirs(self) -> None:
         for path in (
             self.db_path.parent,
             self.worktrees_dir,
             self.logs_dir,
             self.artifacts_dir,
+            self.screenshots_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

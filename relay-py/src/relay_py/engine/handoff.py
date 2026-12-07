@@ -6,9 +6,12 @@ from pathlib import Path
 from relay_py.db.repository import (
     AttemptRecord,
     CheckResultRecord,
+    OwnerSignoffRecord,
     PlanRevisionRecord,
     RelayRepository,
+    ScreenshotRecord,
 )
+from relay_py.engine.ownership import OwnershipEvaluation, evaluate_job_ownership
 from relay_py.engine.worktree import compute_snapshot_sha, diff_summary
 
 
@@ -125,13 +128,67 @@ async def generate_handoff_md(
     return content
 
 
+def _format_ownership_section(
+    ev: OwnershipEvaluation,
+    signoffs: list[OwnerSignoffRecord],
+    current_sha: str,
+) -> str:
+    if not ev.matched_files and not signoffs:
+        return "_No CODEOWNERS or repository ownership rules matched changed files._"
+    lines: list[str] = [
+        f"- **Sign-Off Required:** {'YES' if ev.signoff_required else 'No'}",
+        f"- **Status:** {'SATISFIED' if ev.satisfied else 'MISSING_SIGNOFF'}",
+    ]
+    if ev.required_owners:
+        lines.append(f"- **Required Owners:** {', '.join(f'`{o}`' for o in ev.required_owners)}")
+    if ev.missing_owners:
+        lines.append(f"- **Pending Owners:** {', '.join(f'`{o}`' for o in ev.missing_owners)}")
+    if ev.matched_files:
+        lines.append("")
+        for mf in ev.matched_files:
+            gate = "requires sign-off" if mf.require_explicit_signoff else "advisory"
+            lines.append(
+                f"- `{mf.path}` -> {', '.join(f'`{o}`' for o in mf.owners)} ({mf.source}, {gate})"
+            )
+    if signoffs:
+        lines.extend(["", "**Recorded Owner Sign-Offs:**"])
+        for s in signoffs:
+            fresh = "FRESH" if s.snapshot_sha == current_sha else "STALE"
+            lines.append(
+                f"- `{s.owner_handle}` by `{s.device_id}` at `{s.created_at}` "
+                f"(`{s.snapshot_sha[:10]}`, {fresh})"
+                + (f" — {s.note}" if s.note else "")
+            )
+    return "\n".join(lines)
+
+
+def _format_screenshots_section(
+    shots: list[ScreenshotRecord],
+    current_sha: str,
+) -> str:
+    if not shots:
+        return "_No UI before/after screenshots captured for this job._"
+    lines = [
+        "| Phase | Label | Viewport | Source | Snapshot SHA | Freshness | File |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for s in shots:
+        freshness = "FRESH" if s.snapshot_sha == current_sha else "STALE"
+        lines.append(
+            f"| {s.phase} | {s.label} | `{s.viewport}` | {s.source} | "
+            f"`{s.snapshot_sha[:10]}` | {freshness} | `{s.file_path}` |"
+        )
+    return "\n".join(lines)
+
+
 async def generate_pr_evidence_md(
     repo: RelayRepository,
     job_id: str,
     *,
     output_dir: Path | None = None,
+    personal_config_path: Path | None = None,
 ) -> str:
-    """Generates PR_EVIDENCE_<job_id>.md capturing approved plan, snapshot SHA, skills, and audit trail."""
+    """Generates PR_EVIDENCE_<job_id>.md capturing approved plan, snapshot SHA, ownership, screenshots, skills, and audit trail."""
     job = await repo.get_job(job_id)
     plan = (
         await repo.get_plan_revision(job.active_plan_revision_id)
@@ -140,6 +197,12 @@ async def generate_pr_evidence_md(
     )
     attempts = await repo.list_attempts(job_id)
     checks = await repo.list_check_results(job_id)
+    shots = await repo.list_screenshots(job_id)
+    ownership_ev, _, signoffs = await evaluate_job_ownership(
+        repo=repo,
+        job_id=job_id,
+        personal_config_path=personal_config_path,
+    )
     skill_lines = await _load_active_skills(repo, job_id)
     snapshot_sha = await asyncio.to_thread(compute_snapshot_sha, Path(job.worktree_path))
     diff_text = await asyncio.to_thread(diff_summary, Path(job.worktree_path), job.base_commit)
@@ -156,6 +219,10 @@ async def generate_pr_evidence_md(
         f"- **Policy Profile:** `{job.policy_profile}`\n\n"
         f"## Approved Plan\n"
         f"{_format_plan_section(plan)}\n\n"
+        f"## Ownership & Sign-Off Verification\n"
+        f"{_format_ownership_section(ownership_ev, signoffs, snapshot_sha)}\n\n"
+        f"## UI Before / After Screenshots\n"
+        f"{_format_screenshots_section(shots, snapshot_sha)}\n\n"
         f"## Passing Snapshot-Bound Checks\n"
         f"{_format_checks_section(passing_checks, snapshot_sha)}\n\n"
         f"## Executed SKILL.md Hashes\n"

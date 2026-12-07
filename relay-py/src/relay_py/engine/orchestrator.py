@@ -427,6 +427,20 @@ class JobOrchestrator:
                 )
                 current_job = await self.repo.get_job(current_job.job_id)
                 if outcome.auto_fell_back and outcome.next_route is not None:
+                    await self._emit(
+                        job_id=current_job.job_id,
+                        event_type="route.auto_fallback_switched",
+                        payload={
+                            "from_runtime": current_route.runtime_id,
+                            "from_model": current_route.model_id,
+                            "from_account": current_route.account_id,
+                            "to_runtime": outcome.next_route.runtime_id,
+                            "to_model": outcome.next_route.model_id,
+                            "to_account": outcome.next_route.account_id,
+                            "to_billing_mode": outcome.next_route.billing_mode,
+                            "reason": exc.reason,
+                        },
+                    )
                     current_route = outcome.next_route
                     continue
                 return current_job, f"Paused ({exc.reason}); handoff saved.", matched_skill_dicts
@@ -522,6 +536,7 @@ class JobOrchestrator:
                     self.repo,
                     current_job.job_id,
                     output_dir=self.evidence_path(current_job.job_id).parent,
+                    personal_config_path=self.settings.personal_config_path,
                 )
                 return current_job, combined_text, matched_skill_dicts
 

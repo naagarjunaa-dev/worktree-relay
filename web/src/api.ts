@@ -4,8 +4,11 @@ import type {
   DeviceInfo,
   InboundPairRequestInfo,
   JobRecord,
+  OwnershipEvaluation,
+  ProjectPolicy,
   ProjectSummary,
   ProvidersResponse,
+  ScreenshotItem,
   ThreadDetailResponse,
   WorkflowCollection,
 } from "./types";
@@ -152,6 +155,85 @@ export async function saveProjectWorkflows(
     method: "PUT",
     body: JSON.stringify(workflows),
   });
+}
+
+export async function fetchProjectPolicy(slug: string): Promise<ProjectPolicy> {
+  return requestJson(`/api/projects/${encodeURIComponent(slug)}/policy`);
+}
+
+export async function updateProjectPolicy(
+  slug: string,
+  params: Partial<{
+    auto_fallback: boolean;
+    policy_profile: "standard" | "local_only";
+    codeowners_enabled: boolean;
+    require_codeowners_signoff: boolean;
+    default_owners: string[];
+    check_commands: string[];
+  }>,
+): Promise<ProjectPolicy> {
+  return requestJson(`/api/projects/${encodeURIComponent(slug)}/policy`, {
+    method: "PATCH",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function signoffJobOwnership(
+  jobId: string,
+  params: { owner_handle: string; note?: string },
+): Promise<{ ownership: OwnershipEvaluation }> {
+  return requestJson(
+    `/api/jobs/${encodeURIComponent(jobId)}/ownership/signoff`,
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { idempotent: true },
+  );
+}
+
+export async function uploadJobScreenshot(
+  jobId: string,
+  params: {
+    phase: "before" | "after";
+    label?: string;
+    viewport?: string;
+    image_base64: string;
+  },
+): Promise<{ screenshot: ScreenshotItem }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(jobId)}/screenshots/upload`, {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function captureJobScreenshot(
+  jobId: string,
+  params: {
+    phase: "before" | "after";
+    url: string;
+    label?: string;
+    viewport?: string;
+  },
+): Promise<{ screenshot: ScreenshotItem }> {
+  return requestJson(`/api/jobs/${encodeURIComponent(jobId)}/screenshots/capture`, {
+    method: "POST",
+    body: JSON.stringify(params),
+  });
+}
+
+export async function fetchAuthenticatedImageBlobUrl(imageUrl: string): Promise<string> {
+  const headers = new Headers();
+  const token = getStoredToken();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const resp = await fetch(imageUrl, { headers });
+  if (!resp.ok) {
+    throw new ApiError(resp.status, `Failed to load image: HTTP ${resp.status}`);
+  }
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
 }
 
 export async function fetchProjectThreads(slug: string): Promise<{

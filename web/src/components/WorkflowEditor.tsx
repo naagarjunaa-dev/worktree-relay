@@ -31,6 +31,7 @@ import {
   TerminalWindow,
   Trash,
 } from "@phosphor-icons/react";
+import { ProjectPolicyToggleBar } from "./Phase3Panels";
 import type {
   ProjectSummary,
   ProviderEntry,
@@ -758,6 +759,8 @@ export function WorkflowEditor({
           </button>
         </div>
       </div>
+
+      <ProjectPolicyToggleBar projectSlug={project.slug} offline={offline} />
 
       {/* Node Palette Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-xs dark:border-zinc-800/70 dark:bg-zinc-950/60">

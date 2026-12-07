@@ -161,6 +161,78 @@ describe("Worktree Relay Workspace PWA", () => {
       },
     ];
 
+    let projectPolicy = {
+      policy_profile: "standard",
+      allowed_accounts: [],
+      free_first: true,
+      metered_allowance_usd: 0,
+      auto_fallback: false,
+      check_commands: ["pytest"],
+      codeowners_enabled: true,
+      require_codeowners_signoff: true,
+      default_owners: [],
+      protected_patterns: [],
+    };
+
+    let ownershipEval = {
+      job_id: "job_1",
+      snapshot_sha: "deadbeef1234",
+      signoff_required: true,
+      satisfied: false,
+      changed_files: ["ui/App.tsx"],
+      matched_files: [
+        {
+          path: "ui/App.tsx",
+          owners: ["@ui-lead"],
+          require_explicit_signoff: true,
+          source: "CODEOWNERS",
+        },
+      ],
+      required_owners: ["@ui-lead"],
+      satisfied_owners: [] as string[],
+      missing_owners: ["@ui-lead"],
+      signoffs: [] as Array<{
+        signoff_id: string;
+        job_id: string;
+        owner_handle: string;
+        snapshot_sha: string;
+        device_id: string | null;
+        note: string;
+        created_at: string;
+      }>,
+    };
+
+    const screenshots = [
+      {
+        screenshot_id: "shot_before",
+        job_id: "job_1",
+        phase: "before" as const,
+        label: "Baseline",
+        snapshot_sha: "deadbeef1234",
+        mime_type: "image/png",
+        byte_size: 64,
+        viewport: "1280x800",
+        source_url: null,
+        image_url: "/api/jobs/job_1/screenshots/shot_before/image",
+        fresh: true,
+        created_at: "2026-12-06T00:01:00Z",
+      },
+      {
+        screenshot_id: "shot_after",
+        job_id: "job_1",
+        phase: "after" as const,
+        label: "Updated",
+        snapshot_sha: "deadbeef1234",
+        mime_type: "image/png",
+        byte_size: 64,
+        viewport: "1280x800",
+        source_url: null,
+        image_url: "/api/jobs/job_1/screenshots/shot_after/image",
+        fresh: true,
+        created_at: "2026-12-06T00:02:00Z",
+      },
+    ];
+
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
@@ -176,6 +248,14 @@ describe("Worktree Relay Workspace PWA", () => {
       }
       if (url === "/api/projects/demo-api/workflows" && method === "GET") {
         return new Response(JSON.stringify(workflows), { status: 200 });
+      }
+      if (url === "/api/projects/demo-api/policy" && method === "GET") {
+        return new Response(JSON.stringify(projectPolicy), { status: 200 });
+      }
+      if (url === "/api/projects/demo-api/policy" && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        projectPolicy = { ...projectPolicy, ...body };
+        return new Response(JSON.stringify(projectPolicy), { status: 200 });
       }
       if (url.startsWith("/api/providers")) {
         return new Response(
@@ -224,9 +304,35 @@ describe("Worktree Relay Workspace PWA", () => {
             check_results: [],
             workflows,
             current_snapshot_sha: "deadbeef1234",
+            ownership: ownershipEval,
+            screenshots,
           }),
           { status: 200 },
         );
+      }
+      if (url === "/api/jobs/job_1/ownership/signoff" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        ownershipEval = {
+          ...ownershipEval,
+          satisfied: true,
+          satisfied_owners: [body.owner_handle],
+          missing_owners: [],
+          signoffs: [
+            {
+              signoff_id: "sig_1",
+              job_id: "job_1",
+              owner_handle: body.owner_handle,
+              snapshot_sha: "deadbeef1234",
+              device_id: "local-desktop",
+              note: body.note ?? "",
+              created_at: "2026-12-06T00:04:00Z",
+            },
+          ],
+        };
+        return new Response(JSON.stringify(ownershipEval), { status: 200 });
+      }
+      if (url.startsWith("/api/jobs/job_1/screenshots/") && url.endsWith("/image")) {
+        return new Response(new Blob(["pngdata"], { type: "image/png" }), { status: 200 });
       }
       if (url === "/api/threads/thr_1/messages" && method === "POST") {
         const headers = init?.headers as Headers;
@@ -282,11 +388,18 @@ describe("Worktree Relay Workspace PWA", () => {
     expect(await screen.findByText("Plan prepared for endpoint fix.")).toBeInTheDocument();
     expect(screen.getByTitle("SHA-256: abcdef1234567890")).toHaveTextContent("python");
 
-    // Open BPMN Workflow Studio tab and inspect rendered nodes
+    // Open BPMN Workflow Studio tab and inspect rendered nodes + Phase 3 auto-fallback toggle
     fireEvent.click(screen.getByRole("button", { name: /Workflow Studio/i }));
     expect(await screen.findByRole("button", { name: /Bugfix Workflow/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Check Gate/i })).toBeInTheDocument();
     expect(await screen.findByText("Human Approval")).toBeInTheDocument();
+
+    const fallbackCheckbox = await screen.findByLabelText(/Opt-in Auto Free-First Fallback/i);
+    expect(fallbackCheckbox).not.toBeChecked();
+    fireEvent.click(fallbackCheckbox);
+    await waitFor(() => {
+      expect(fallbackCheckbox).toBeChecked();
+    });
 
     // Toggle Light & Dark mode
     const themeToggle = screen.getByRole("button", { name: /Switch to light mode/i });
@@ -297,6 +410,18 @@ describe("Worktree Relay Workspace PWA", () => {
 
     // Return to Chat tab
     fireEvent.click(screen.getAllByRole("button", { name: /^Chat$/i })[0]);
+
+    // Inspect Phase 3 Ownership & Sign-Off drawer
+    fireEvent.click(await screen.findByRole("button", { name: /Ownership/i }));
+    expect(await screen.findByText(/Sign-Off Required \(@ui-lead\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Owner Sign-Off/i }));
+    expect(await screen.findByText(/^Satisfied$/i)).toBeInTheDocument();
+
+    // Inspect Phase 3 UI Before / After Screenshot Review drawer
+    fireEvent.click(screen.getByRole("button", { name: /Screenshots \(2\)/i }));
+    expect(await screen.findByText(/Interactive Wipe Compare/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Before and after comparison slider/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/FRESH · 1280x800/i)).toHaveLength(2);
 
     // Send a bugfix message -> see smart Bugfix suggestion banner -> approve plan
     const textarea = await screen.findByPlaceholderText(/Describe what to build or fix/i);

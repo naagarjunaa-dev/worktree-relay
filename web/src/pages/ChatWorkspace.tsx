@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  Camera,
   CheckCircle,
   Code,
   FileText,
@@ -13,6 +14,7 @@ import {
   Sparkle,
   StopCircle,
   TerminalWindow,
+  UsersThree,
   Warning,
   X,
 } from "@phosphor-icons/react";
@@ -27,6 +29,10 @@ import {
   stopJob,
   updateThreadSettings,
 } from "../api";
+import {
+  OwnershipSignoffPanel,
+  ScreenshotsReviewPanel,
+} from "../components/Phase3Panels";
 import { StatusBadge } from "../components/StatusBadge";
 import { WorkflowProgressBar } from "../components/WorkflowEditor";
 import type {
@@ -35,7 +41,13 @@ import type {
   ThreadDetailResponse,
 } from "../types";
 
-type InspectorDrawer = "none" | "checks" | "attempts" | "artifacts";
+type InspectorDrawer =
+  | "none"
+  | "checks"
+  | "attempts"
+  | "screenshots"
+  | "ownership"
+  | "artifacts";
 
 export function ChatWorkspace({
   project,
@@ -397,6 +409,37 @@ export function ChatWorkspace({
             </button>
             <button
               type="button"
+              onClick={() =>
+                setDrawer((d) => (d === "screenshots" ? "none" : "screenshots"))
+              }
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                drawer === "screenshots"
+                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+                  : "hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-zinc-300"
+              }`}
+            >
+              <Camera className="h-3 w-3" />
+              Screenshots ({detail.screenshots?.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setDrawer((d) => (d === "ownership" ? "none" : "ownership"))
+              }
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
+                drawer === "ownership"
+                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+                  : detail.ownership?.signoff_required && !detail.ownership.satisfied
+                    ? "text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/10"
+                    : "hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-900 dark:hover:text-zinc-300"
+              }`}
+            >
+              <UsersThree className="h-3 w-3" />
+              Ownership
+              {detail.ownership?.signoff_required && !detail.ownership.satisfied ? " !" : ""}
+            </button>
+            <button
+              type="button"
               onClick={openArtifactsDrawer}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition-colors ${
                 drawer === "artifacts"
@@ -413,7 +456,7 @@ export function ChatWorkspace({
 
       {/* Optional Collapsible Inspector Drawer */}
       {drawer !== "none" && (
-        <div className="max-h-52 shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-100/70 px-4 py-3 text-xs dark:border-zinc-800/80 dark:bg-zinc-900/40">
+        <div className="max-h-96 shrink-0 overflow-y-auto border-b border-zinc-200 bg-zinc-100/70 px-4 py-3 text-xs dark:border-zinc-800/80 dark:bg-zinc-900/40">
           {drawer === "checks" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -484,6 +527,24 @@ export function ChatWorkspace({
                 ))
               )}
             </div>
+          )}
+
+          {drawer === "screenshots" && (
+            <ScreenshotsReviewPanel
+              jobId={job.job_id}
+              screenshots={detail.screenshots ?? []}
+              offline={offline}
+              onUpdated={loadDetail}
+            />
+          )}
+
+          {drawer === "ownership" && (
+            <OwnershipSignoffPanel
+              jobId={job.job_id}
+              ownership={detail.ownership}
+              offline={offline}
+              onSignedOff={loadDetail}
+            />
           )}
 
           {drawer === "artifacts" && (

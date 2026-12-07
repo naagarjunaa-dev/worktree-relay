@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from relay_py.api.deps import (
     AppContainer,
@@ -25,10 +26,38 @@ from relay_py.api.deps import (
 )
 from relay_py.db.repository import DeviceRecord
 from relay_py.engine.handoff import generate_handoff_md, generate_pr_evidence_md
+from relay_py.engine.ownership import (
+    evaluate_job_ownership,
+    serialize_ownership_payload,
+)
+from relay_py.engine.screenshots import (
+    capture_url_screenshot,
+    decode_base64_image,
+    save_job_screenshot,
+)
 from relay_py.engine.worktree import compute_snapshot_sha, create_worktree, unified_diff
 from relay_py.routing.policy import resolve_policy
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+
+class OwnerSignoffRequest(BaseModel):
+    owner_handle: str = Field(min_length=1, max_length=64)
+    note: str = ""
+
+
+class UploadScreenshotRequest(BaseModel):
+    phase: str = Field(pattern="^(before|after)$")
+    label: str = ""
+    viewport: str = "1280x800"
+    image_base64: str = Field(min_length=8)
+
+
+class CaptureScreenshotRequest(BaseModel):
+    phase: str = Field(pattern="^(before|after)$")
+    url: str = Field(min_length=8)
+    label: str = ""
+    viewport: str = "1280x800"
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -263,6 +292,7 @@ async def transition_job(
                 container.repo,
                 job_id,
                 output_dir=container.orchestrator.evidence_path(job_id).parent,
+                personal_config_path=container.settings.personal_config_path,
             )
         return {"job": asdict(updated_job)}
 
@@ -352,13 +382,183 @@ async def get_pr_evidence(
             detail=f"PR evidence unavailable while job status is {job.status}",
         )
     path = container.orchestrator.evidence_path(job_id)
-    if path.is_file():
-        return path.read_text(encoding="utf-8")
     return await generate_pr_evidence_md(
         container.repo,
         job_id,
         output_dir=path.parent,
+        personal_config_path=container.settings.personal_config_path,
     )
+
+
+@router.get("/{job_id}/ownership")
+async def get_job_ownership(
+    job_id: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    _device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    ev, snap, signoffs = await evaluate_job_ownership(
+        repo=container.repo,
+        job_id=job_id,
+        personal_config_path=container.settings.personal_config_path,
+    )
+    return serialize_ownership_payload(ev, snapshot_sha=snap, signoffs=signoffs)
+
+
+@router.post("/{job_id}/ownership/signoff")
+async def signoff_job_ownership(
+    job_id: str,
+    body: OwnerSignoffRequest,
+    container: Annotated[AppContainer, Depends(get_container)],
+    device: Annotated[DeviceRecord, Depends(get_acting_device)],
+    idempotency_key: Annotated[str, Depends(require_idempotency_key)],
+) -> dict[str, Any]:
+    if "approve" not in device.permissions and "control" not in device.permissions:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Device {device.device_id} lacks 'approve' permission",
+        )
+
+    async def _action() -> dict[str, Any]:
+        job = await container.repo.get_job(job_id)
+        wt_path = Path(job.worktree_path)
+        snap = (
+            await asyncio.to_thread(compute_snapshot_sha, wt_path)
+            if wt_path.is_dir()
+            else job.base_commit
+        )
+        signoff = await container.repo.record_owner_signoff(
+            job_id=job_id,
+            owner_handle=body.owner_handle.strip(),
+            device_id=device.device_id,
+            snapshot_sha=snap,
+            note=body.note.strip(),
+        )
+        await container.repo.append_event(
+            job_id=job_id,
+            event_type="ownership.signed_off",
+            payload={
+                "signoff_id": signoff.signoff_id,
+                "owner_handle": signoff.owner_handle,
+                "device_id": device.device_id,
+                "snapshot_sha": snap,
+            },
+        )
+        if job.status in {"READY_FOR_PR", "COMPLETED"}:
+            await generate_pr_evidence_md(
+                container.repo,
+                job_id,
+                output_dir=container.orchestrator.evidence_path(job_id).parent,
+                personal_config_path=container.settings.personal_config_path,
+            )
+        ev, cur_snap, signoffs = await evaluate_job_ownership(
+            repo=container.repo,
+            job_id=job_id,
+            personal_config_path=container.settings.personal_config_path,
+        )
+        return {
+            "signoff": asdict(signoff),
+            "ownership": serialize_ownership_payload(ev, snapshot_sha=cur_snap, signoffs=signoffs),
+        }
+
+    return await container.state_machine.execute_idempotent(
+        idempotency_key=idempotency_key,
+        device_id=device.device_id,
+        action=_action,
+    )
+
+
+@router.get("/{job_id}/screenshots")
+async def list_job_screenshots(
+    job_id: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    _device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    job = await container.repo.get_job(job_id)
+    wt_path = Path(job.worktree_path)
+    cur_snap = await asyncio.to_thread(compute_snapshot_sha, wt_path) if wt_path.is_dir() else None
+    shots = await container.repo.list_screenshots(job_id)
+    return {
+        "job_id": job_id,
+        "current_snapshot_sha": cur_snap,
+        "screenshots": [
+            {
+                **asdict(s),
+                "fresh": cur_snap is not None and s.snapshot_sha == cur_snap,
+                "image_url": f"/api/jobs/{job_id}/screenshots/{s.screenshot_id}/image",
+            }
+            for s in shots
+        ],
+    }
+
+
+@router.post("/{job_id}/screenshots/upload", status_code=status.HTTP_201_CREATED)
+async def upload_job_screenshot(
+    job_id: str,
+    body: UploadScreenshotRequest,
+    container: Annotated[AppContainer, Depends(get_container)],
+    device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    _require_control(device)
+    raw_bytes = decode_base64_image(body.image_base64)
+    record = await save_job_screenshot(
+        repo=container.repo,
+        job_id=job_id,
+        screenshots_dir=container.settings.screenshots_dir,
+        phase=body.phase,
+        label=body.label,
+        image_bytes=raw_bytes,
+        viewport=body.viewport,
+        source="upload",
+    )
+    return {
+        "screenshot": {
+            **asdict(record),
+            "fresh": True,
+            "image_url": f"/api/jobs/{job_id}/screenshots/{record.screenshot_id}/image",
+        }
+    }
+
+
+@router.post("/{job_id}/screenshots/capture", status_code=status.HTTP_201_CREATED)
+async def capture_job_screenshot(
+    job_id: str,
+    body: CaptureScreenshotRequest,
+    container: Annotated[AppContainer, Depends(get_container)],
+    device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    _require_control(device)
+    record = await capture_url_screenshot(
+        repo=container.repo,
+        job_id=job_id,
+        screenshots_dir=container.settings.screenshots_dir,
+        url=body.url,
+        phase=body.phase,
+        label=body.label,
+        viewport=body.viewport,
+    )
+    return {
+        "screenshot": {
+            **asdict(record),
+            "fresh": True,
+            "image_url": f"/api/jobs/{job_id}/screenshots/{record.screenshot_id}/image",
+        }
+    }
+
+
+@router.get("/{job_id}/screenshots/{screenshot_id}/image")
+async def get_screenshot_image(
+    job_id: str,
+    screenshot_id: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    _device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> FileResponse:
+    shot = await container.repo.get_screenshot(screenshot_id)
+    if shot.job_id != job_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Screenshot not found")
+    img_path = Path(shot.file_path)
+    if not img_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file missing")
+    return FileResponse(img_path, media_type=shot.mime_type)
 
 
 @router.get("/{job_id}/events")

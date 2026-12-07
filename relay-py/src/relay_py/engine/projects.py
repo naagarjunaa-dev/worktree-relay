@@ -9,7 +9,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from relay_py.routing.policy import resolve_policy
+from relay_py.routing.policy import (
+    OwnershipRule,
+    ResolvedPolicy,
+    RoleAssignment,
+    resolve_policy,
+)
 
 WORKFLOWS_REL_PATH = Path(".worktree-relay") / "workflows.json"
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -67,6 +72,7 @@ class ProjectSummary:
     policy_profile: str
     workflow_names: tuple[str, ...]
     active_thread_count: int = 0
+    auto_fallback: bool = False
 
 
 def default_feature_workflow() -> WorkflowDefinition:
@@ -335,6 +341,12 @@ def _write_relay_toml(
     roles: dict[str, dict[str, str]],
     check_commands: tuple[str, ...],
     skill_paths: tuple[str, ...],
+    role_fallbacks: dict[str, tuple[RoleAssignment, ...]] | None = None,
+    codeowners_enabled: bool = True,
+    require_codeowners_signoff: bool = False,
+    default_owners: tuple[str, ...] = (),
+    protected_ownership_patterns: tuple[str, ...] = (),
+    ownership_rules: tuple[OwnershipRule, ...] = (),
 ) -> None:
     accounts_str = ", ".join(_toml_quote(a) for a in allowed_accounts)
     checks_str = ", ".join(_toml_quote(c) for c in check_commands)
@@ -356,6 +368,15 @@ def _write_relay_toml(
         ac = _toml_quote(cfg["account"])
         lines.append(f"{role_name} = {{ runtime = {rt}, model = {md}, account = {ac} }}")
 
+    if role_fallbacks:
+        lines.extend(["", "[fallbacks]"])
+        for role_name, entries in sorted(role_fallbacks.items()):
+            formatted = ", ".join(
+                f"{{ runtime = {_toml_quote(e.runtime)}, model = {_toml_quote(e.model)}, account = {_toml_quote(e.account)} }}"
+                for e in entries
+            )
+            lines.append(f"{role_name} = [{formatted}]")
+
     lines.extend(
         [
             "",
@@ -365,9 +386,80 @@ def _write_relay_toml(
             "[skills]",
             f"paths = [{skills_str}]",
             "",
+            "[ownership]",
+            f"codeowners_enabled = {'true' if codeowners_enabled else 'false'}",
+            f"require_codeowners_signoff = {'true' if require_codeowners_signoff else 'false'}",
+            f"default_owners = [{', '.join(_toml_quote(o) for o in default_owners)}]",
+            f"protected_patterns = [{', '.join(_toml_quote(p) for p in protected_ownership_patterns)}]",
         ]
     )
+    for rule in ownership_rules:
+        owners_str = ", ".join(_toml_quote(o) for o in rule.owners)
+        req_str = "true" if rule.require_explicit_signoff else "false"
+        lines.extend(
+            [
+                "",
+                "[[ownership.rules]]",
+                f"pattern = {_toml_quote(rule.pattern)}",
+                f"owners = [{owners_str}]",
+                f"require_explicit_signoff = {req_str}",
+            ]
+        )
+    lines.append("")
     (project_dir / ".worktree-relay.toml").write_text("\n".join(lines), encoding="utf-8")
+
+
+def update_project_policy(
+    project_dir: Path,
+    *,
+    auto_fallback: bool | None = None,
+    policy_profile: str | None = None,
+    allowed_accounts: tuple[str, ...] | None = None,
+    check_commands: tuple[str, ...] | None = None,
+    codeowners_enabled: bool | None = None,
+    require_codeowners_signoff: bool | None = None,
+    default_owners: tuple[str, ...] | None = None,
+    protected_ownership_patterns: tuple[str, ...] | None = None,
+    ownership_rules: tuple[OwnershipRule, ...] | None = None,
+    personal_config_path: Path | None = None,
+) -> ResolvedPolicy:
+    existing = resolve_policy(repo_path=project_dir, personal_config_path=None)
+    roles: dict[str, dict[str, str]] = {
+        k: {"runtime": v.runtime, "model": v.model, "account": v.account}
+        for k, v in existing.roles.items()
+    }
+    _write_relay_toml(
+        project_dir,
+        policy_profile=policy_profile if policy_profile is not None else existing.policy_profile,
+        allowed_accounts=(
+            allowed_accounts if allowed_accounts is not None else existing.allowed_accounts
+        ),
+        free_first=existing.free_first,
+        metered_allowance_usd=existing.metered_allowance_usd,
+        auto_fallback=auto_fallback if auto_fallback is not None else existing.auto_fallback,
+        roles=roles,
+        check_commands=check_commands if check_commands is not None else existing.check_commands,
+        skill_paths=existing.skill_paths,
+        role_fallbacks=existing.role_fallbacks,
+        codeowners_enabled=(
+            codeowners_enabled if codeowners_enabled is not None else existing.codeowners_enabled
+        ),
+        require_codeowners_signoff=(
+            require_codeowners_signoff
+            if require_codeowners_signoff is not None
+            else existing.require_codeowners_signoff
+        ),
+        default_owners=default_owners if default_owners is not None else existing.default_owners,
+        protected_ownership_patterns=(
+            protected_ownership_patterns
+            if protected_ownership_patterns is not None
+            else existing.protected_ownership_patterns
+        ),
+        ownership_rules=(
+            ownership_rules if ownership_rules is not None else existing.ownership_rules
+        ),
+    )
+    return resolve_policy(repo_path=project_dir, personal_config_path=personal_config_path)
 
 
 def _sync_toml_from_workflows(project_dir: Path, collection: WorkflowCollection) -> None:
@@ -412,6 +504,12 @@ def _sync_toml_from_workflows(project_dir: Path, collection: WorkflowCollection)
         roles=roles,
         check_commands=tuple(check_commands),
         skill_paths=existing.skill_paths,
+        role_fallbacks=existing.role_fallbacks,
+        codeowners_enabled=existing.codeowners_enabled,
+        require_codeowners_signoff=existing.require_codeowners_signoff,
+        default_owners=existing.default_owners,
+        protected_ownership_patterns=existing.protected_ownership_patterns,
+        ownership_rules=existing.ownership_rules,
     )
 
 
@@ -436,6 +534,7 @@ def inspect_project(
         policy_profile=policy.policy_profile,
         workflow_names=tuple(wf_collection.workflows.keys()),
         active_thread_count=active_thread_count,
+        auto_fallback=policy.auto_fallback,
     )
 
 

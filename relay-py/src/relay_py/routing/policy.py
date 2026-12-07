@@ -24,6 +24,13 @@ class RoleAssignment:
 
 
 @dataclass(frozen=True)
+class OwnershipRule:
+    pattern: str
+    owners: tuple[str, ...]
+    require_explicit_signoff: bool = False
+
+
+@dataclass(frozen=True)
 class ResolvedPolicy:
     policy_profile: str = "standard"
     allowed_accounts: tuple[str, ...] = ()
@@ -40,6 +47,11 @@ class ResolvedPolicy:
         "generativelanguage.googleapis.com",
         "aiplatform.googleapis.com",
     )
+    codeowners_enabled: bool = True
+    require_codeowners_signoff: bool = False
+    default_owners: tuple[str, ...] = ()
+    protected_ownership_patterns: tuple[str, ...] = ()
+    ownership_rules: tuple[OwnershipRule, ...] = ()
 
 
 def _load_toml(path: Path | None) -> dict[str, Any]:
@@ -94,6 +106,11 @@ def resolve_policy(
     check_commands: tuple[str, ...] = ()
     skill_paths: tuple[str, ...] = (".agents/skills", "~/.agents/skills")
     allowed_egress_hosts: tuple[str, ...] = ResolvedPolicy().allowed_egress_hosts
+    codeowners_enabled = True
+    require_codeowners_signoff = False
+    default_owners: tuple[str, ...] = ()
+    protected_ownership_patterns: tuple[str, ...] = ()
+    ownership_rules: tuple[OwnershipRule, ...] = ()
 
     for layer in layers:
         if not layer:
@@ -139,6 +156,45 @@ def resolve_policy(
             hosts = layer["egress"].get("allowed_hosts")
             if hosts is not None:
                 allowed_egress_hosts = tuple(str(h).lower() for h in hosts)
+        if "ownership" in layer and isinstance(layer["ownership"], Mapping):
+            own = layer["ownership"]
+            if "codeowners_enabled" in own:
+                codeowners_enabled = bool(own["codeowners_enabled"])
+            if "require_codeowners_signoff" in own:
+                require_codeowners_signoff = bool(own["require_codeowners_signoff"])
+            if "default_owners" in own and isinstance(own["default_owners"], list):
+                default_owners = tuple(str(o).strip() for o in own["default_owners"] if str(o).strip())
+            if "protected_patterns" in own and isinstance(own["protected_patterns"], list):
+                protected_ownership_patterns = tuple(
+                    str(p).strip() for p in own["protected_patterns"] if str(p).strip()
+                )
+            if "rules" in own and isinstance(own["rules"], list):
+                parsed_rules: list[OwnershipRule] = []
+                for idx_r, raw_rule in enumerate(own["rules"]):
+                    if not isinstance(raw_rule, Mapping):
+                        raise PolicyError(f"ownership.rules[{idx_r}] must be a mapping")
+                    pat = str(raw_rule.get("pattern", "")).strip()
+                    raw_owners = raw_rule.get("owners", [])
+                    if isinstance(raw_owners, str):
+                        owners = tuple(o.strip() for o in raw_owners.split(",") if o.strip())
+                    elif isinstance(raw_owners, list):
+                        owners = tuple(str(o).strip() for o in raw_owners if str(o).strip())
+                    else:
+                        owners = ()
+                    if not pat or not owners:
+                        raise PolicyError(
+                            f"ownership.rules[{idx_r}] must specify non-empty pattern and owners"
+                        )
+                    parsed_rules.append(
+                        OwnershipRule(
+                            pattern=pat,
+                            owners=owners,
+                            require_explicit_signoff=bool(
+                                raw_rule.get("require_explicit_signoff", False)
+                            ),
+                        )
+                    )
+                ownership_rules = tuple(parsed_rules)
 
     return ResolvedPolicy(
         policy_profile=policy_profile,
@@ -151,6 +207,11 @@ def resolve_policy(
         check_commands=check_commands,
         skill_paths=skill_paths,
         allowed_egress_hosts=allowed_egress_hosts,
+        codeowners_enabled=codeowners_enabled,
+        require_codeowners_signoff=require_codeowners_signoff,
+        default_owners=default_owners,
+        protected_ownership_patterns=protected_ownership_patterns,
+        ownership_rules=ownership_rules,
     )
 
 

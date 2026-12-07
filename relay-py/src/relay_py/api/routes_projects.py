@@ -18,8 +18,10 @@ from relay_py.engine.projects import (
     project_summary_dict,
     save_workflows,
     scan_projects,
+    update_project_policy,
     validate_project_slug,
 )
+from relay_py.routing.policy import OwnershipRule, resolve_policy
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -31,6 +33,43 @@ class CreateProjectRequest(BaseModel):
     allowed_accounts: list[str] = Field(default_factory=list)
     check_commands: list[str] = Field(default_factory=list)
     workflows: WorkflowCollection | None = None
+
+
+class OwnershipRulePayload(BaseModel):
+    pattern: str = Field(min_length=1)
+    owners: list[str] = Field(min_length=1)
+    require_explicit_signoff: bool = False
+
+
+class UpdateProjectPolicyRequest(BaseModel):
+    auto_fallback: bool | None = None
+    policy_profile: str | None = None
+    allowed_accounts: list[str] | None = None
+    check_commands: list[str] | None = None
+    codeowners_enabled: bool | None = None
+    require_codeowners_signoff: bool | None = None
+    default_owners: list[str] | None = None
+    protected_patterns: list[str] | None = None
+    ownership_rules: list[OwnershipRulePayload] | None = None
+
+
+def _serialize_policy(project_dir: Path, personal_config_path: Path | None) -> dict[str, Any]:
+    pol = resolve_policy(repo_path=project_dir, personal_config_path=personal_config_path)
+    return {
+        "policy_profile": pol.policy_profile,
+        "allowed_accounts": list(pol.allowed_accounts),
+        "free_first": pol.free_first,
+        "metered_allowance_usd": pol.metered_allowance_usd,
+        "auto_fallback": pol.auto_fallback,
+        "check_commands": list(pol.check_commands),
+        "codeowners_enabled": pol.codeowners_enabled,
+        "require_codeowners_signoff": pol.require_codeowners_signoff,
+        "default_owners": list(pol.default_owners),
+        "protected_patterns": list(pol.protected_ownership_patterns),
+        "ownership_rules": [asdict(r) for r in pol.ownership_rules],
+        "roles": {k: asdict(v) for k, v in pol.roles.items()},
+        "fallbacks": {k: [asdict(e) for e in vals] for k, vals in pol.role_fallbacks.items()},
+    }
 
 
 def _resolve_project_dir(container: AppContainer, slug: str) -> Path:
@@ -152,3 +191,60 @@ async def update_project_workflows(
     project_dir = _resolve_project_dir(container, slug)
     saved = save_workflows(project_dir, body)
     return saved.model_dump()
+
+
+@router.get("/{slug}/policy")
+async def get_project_policy(
+    slug: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    _device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    project_dir = _resolve_project_dir(container, slug)
+    return _serialize_policy(project_dir, container.settings.personal_config_path)
+
+
+@router.patch("/{slug}/policy")
+async def patch_project_policy(
+    slug: str,
+    body: UpdateProjectPolicyRequest,
+    container: Annotated[AppContainer, Depends(get_container)],
+    device: Annotated[DeviceRecord, Depends(get_acting_device)],
+) -> dict[str, Any]:
+    if "control" not in device.permissions:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Device {device.device_id} lacks 'control' permission",
+        )
+    project_dir = _resolve_project_dir(container, slug)
+    parsed_rules = (
+        tuple(
+            OwnershipRule(
+                pattern=r.pattern.strip(),
+                owners=tuple(o.strip() for o in r.owners if o.strip()),
+                require_explicit_signoff=r.require_explicit_signoff,
+            )
+            for r in body.ownership_rules
+        )
+        if body.ownership_rules is not None
+        else None
+    )
+    update_project_policy(
+        project_dir,
+        auto_fallback=body.auto_fallback,
+        policy_profile=body.policy_profile,
+        allowed_accounts=(
+            tuple(body.allowed_accounts) if body.allowed_accounts is not None else None
+        ),
+        check_commands=(
+            tuple(body.check_commands) if body.check_commands is not None else None
+        ),
+        codeowners_enabled=body.codeowners_enabled,
+        require_codeowners_signoff=body.require_codeowners_signoff,
+        default_owners=(tuple(body.default_owners) if body.default_owners is not None else None),
+        protected_ownership_patterns=(
+            tuple(body.protected_patterns) if body.protected_patterns is not None else None
+        ),
+        ownership_rules=parsed_rules,
+        personal_config_path=container.settings.personal_config_path,
+    )
+    return _serialize_policy(project_dir, container.settings.personal_config_path)

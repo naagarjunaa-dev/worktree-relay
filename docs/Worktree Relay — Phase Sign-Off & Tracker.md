@@ -11,7 +11,7 @@ This document tracks phase completion, automated verification results, manual ho
 | **Phase 0: Integration Spike** | Rust supervisor (`supervisor-rs`), SQLite WAL & state machine (`relay-py`), `GIT_INDEX_FILE` snapshots, `HANDOFF.md`, loopback credential proxy, 6 provider adapters | `cargo clippy` (0 warnings), `cargo test` (5 unit + 3 integration passed), `ruff check` (passed), `pytest` (7 passed) | Pending host `bwrap` + `systemd-run --user` smoke check | **Ready for Host Sign-Off** |
 | **Phase 1: Local Harness** | `SKILL.md` discovery & capability gating, check runner, FastAPI control-plane routes, role config wiring, `local_only` end-to-end harness | `ruff check` (passed), `pytest` (10 passed) | Pending host `uvicorn` + `bwrap` check smoke test | **Ready for Host Sign-Off** |
 | **Phase 2: Mobile MVP & Workspace Studio** | WireGuard + Caddy HTTPS (`deploy/`), device pairing & revocation, idempotent mobile actions, generic VAPID Web Push, Free-first quota handoff & diff PWA (`web/`), Workspace Project Scanner/Creator, visual BPMN Studio (`@xyflow/react`), Chat-first threads (`feature`/`bugfix`/direct + 1-click merge), deterministic `SKILL.md` auto-picker | `cargo test` (9 passed), `ruff check` (passed), `pytest` (14 passed on host w/ live `bwrap` + `supervisor-rs`), `npm test` (2 passed), `npm run build` (passed) | Pending WireGuard + Caddy mobile approval & lock-screen push check | **Ready for Host Sign-Off** |
-| **Phase 3: Team Pilot** | Ownership rules, `PR_EVIDENCE_<job_id>.md` workflow, opt-in automatic Free-first fallback, UI before/after screenshot review | Not started | Not started | **Planned** |
+| **Phase 3: Team Pilot** | Ownership rules (`CODEOWNERS` + `[ownership]`), snapshot-bound owner sign-offs & merge gate, enriched `PR_EVIDENCE_<job_id>.md`, opt-in automatic Free-first fallback (`GET/PATCH /policy` + `route.auto_fallback_switched`), UI Before/After screenshot upload/headless capture & wipe comparison drawer *(Custom domain HTTPS + Headscale/DERP deferred to future phase)* | `cargo test` (9 passed), `ruff check` (passed), `pytest` (15 passed on host in 47.66s; 14 passed, 1 skipped in sandbox), `npm test` (2 passed), `npm run build` (passed) | Pending live team pilot sign-off & browser screenshot capture walkthrough | **Ready for Sign-Off (Domain/Headscale Deferred)** |
 
 ---
 
@@ -133,12 +133,61 @@ This document tracks phase completion, automated verification results, manual ho
 
 ---
 
-## Phase 3 — Team Pilot & Future Domain / Control Plane (Upcoming)
+## Phase 3 — Team Pilot Sign-Off & Future Domain / Control Plane
+
+**Date Implemented:** 2026-12-07
 
 ### Exit Criteria
-* [ ] Team ownership rules and `PR_EVIDENCE_<job_id>.md` end-to-end bundle generation.
-* [ ] Opt-in automatic Free-first fallback verification.
-* [ ] UI before/after screenshot review workflow.
-* [ ] Custom domain HTTPS + self-hosted Headscale/DERP control plane (`vpn.yourdomain.com` with automated Let's Encrypt TLS certificates, replacing internal CA / plain WireGuard hub when ready).
+* [x] Team ownership rules (`CODEOWNERS` + `.worktree-relay.toml` `[ownership]`) with snapshot-bound `owner_signoffs`, merge gating (`409` until satisfied), automatic post-edit staleness invalidation, and `PR_EVIDENCE_<job_id>.md` end-to-end bundle generation.
+* [x] Opt-in automatic Free-first fallback (`GET/PATCH /api/projects/{slug}/policy`, Workflow Studio policy toggle bar, mid-stage `429` interception emitting `route.auto_fallback_switched` and failing over strictly within eligible non-metered routes).
+* [x] UI before/after screenshot review workflow (snapshot-bound PNG/JPEG/WebP upload & headless browser capture, authenticated image serving, interactive Before/After wipe comparison drawer, and `PR_EVIDENCE_<job_id>.md` screenshot embedding).
+* [ ] **Future Phase (Deferred):** Custom domain HTTPS + self-hosted Headscale/DERP control plane (`vpn.yourdomain.com` with automated Let's Encrypt TLS certificates, replacing internal CA / plain WireGuard hub when ready).
 
-**Phase 3 Sign-Off:** _Pending_
+### Delivered Artifacts
+* **Backend Team Pilot Engine (`relay-py/`):**
+  * `src/relay_py/engine/ownership.py` & `src/relay_py/routing/policy.py` — Last-match-wins `CODEOWNERS` parser, TOML `[[ownership.rules]]` evaluation against worktree changed files, and snapshot-bound freshness verification.
+  * `src/relay_py/engine/screenshots.py` & `src/relay_py/config.py` — MIME/signature validation for `PNG`/`JPEG`/`WebP` uploads, base64 upload persistence under `screenshots_dir`, and Chromium/Playwright headless URL capture.
+  * `src/relay_py/db/schema.sql`, `src/relay_py/db/repository.py`, `src/relay_py/db/__init__.py` — `owner_signoffs` and `screenshots` SQLite WAL tables and repository CRUD (`OwnerSignoffRecord`, `ScreenshotRecord`).
+  * `src/relay_py/engine/projects.py`, `src/relay_py/api/routes_projects.py`, `src/relay_py/api/routes_jobs.py`, `src/relay_py/api/routes_threads.py`, `src/relay_py/engine/orchestrator.py`, `src/relay_py/engine/handoff.py`, `src/relay_py/engine/state_machine.py` — `GET/PATCH /api/projects/{slug}/policy`, `/api/jobs/{job_id}/ownership*`, `/api/jobs/{job_id}/screenshots*`, merge ownership gate (`409`), `route.auto_fallback_switched` audit event, `READY_FOR_PR -> VERIFYING` transition, and enriched `PR_EVIDENCE_<job_id>.md` sections.
+  * `tests/test_phase3_team_pilot.py` — End-to-end Phase 3 test covering `CODEOWNERS` + `[[ownership.rules]]`, `PATCH /policy` (`auto_fallback=True` preserving `[fallbacks]`), mid-stage `429` auto-fallback switch, Before/After screenshot upload & image serving, `409` blocked merge -> `@design-lead` signoff -> post-edit staleness -> re-check -> `READY_FOR_PR` -> enriched `PR_EVIDENCE` -> merge.
+* **Web PWA (`web/`):**
+  * `src/types.ts`, `src/api.ts`, `src/components/Phase3Panels.tsx` — `ScreenshotsReviewPanel` (authenticated blob image loader, Before/After cards, interactive comparison range slider, upload & headless capture), `OwnershipSignoffPanel`, and `ProjectPolicyToggleBar`.
+  * `src/components/WorkflowEditor.tsx`, `src/pages/ChatWorkspace.tsx` — Policy toggle bar in Workflow Studio (`Opt-in Auto Free-First Fallback` and `Require CODEOWNERS Sign-Off on Merge`) plus `Screenshots (...)` and `Ownership` inspector drawers in Chat Workspace.
+  * `src/test/setup.ts`, `src/test/App.test.tsx` — Added `URL.createObjectURL` / `URL.revokeObjectURL` test shims and Vitest assertions covering policy toggling, ownership sign-off, and interactive Before/After wipe comparison.
+
+### Automated Verification Ledger
+* `cargo test --manifest-path /mnt/Data/projects/worktree-relay/supervisor-rs/Cargo.toml` — **Passed** (6 unit tests, 3 integration tests).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run ruff check /mnt/Data/projects/worktree-relay/relay-py/src /mnt/Data/projects/worktree-relay/relay-py/tests` — **Passed** (`All checks passed!`).
+* `uv --project /mnt/Data/projects/worktree-relay/relay-py run pytest /mnt/Data/projects/worktree-relay/relay-py/tests -v` — **Passed on host** (`15 passed in 47.66s` with live `supervisor-rs` + `bwrap`; inside container sandbox `14 passed, 1 skipped` due to nested user-namespace restriction).
+* `npm --prefix /mnt/Data/projects/worktree-relay/web test && npm --prefix /mnt/Data/projects/worktree-relay/web run build` — **Passed** (2 Vitest tests + `tsc -b && vite build` producing `web/dist/` and `dist/sw.js`).
+
+### Manual Host-Shell Sign-Off Checklist (Phase 3)
+* [ ] Edit a file protected by `CODEOWNERS` or `[[ownership.rules]]`, run checks, verify merge is blocked (`409`) until explicit owner sign-off is submitted, then confirm post-signoff edits mark ownership stale and require re-approval.
+* [ ] Toggle **Opt-in Auto Free-First Fallback** in Workflow Studio, hit a simulated/real `429` mid-stage, and confirm automatic failover completes on an eligible free/included route and records `route.auto_fallback_switched`.
+* [ ] Capture or upload Before & After UI screenshots, inspect the interactive wipe slider in the Chat inspector drawer, and review the generated `PR_EVIDENCE_<job_id>.md` bundle.
+
+**Phase 3 Sign-Off:**
+* Reviewer: `____________________`
+* Date: `____________________`
+* Notes: `____________________`
+
+---
+
+## Future Phases & Improvements Backlog (Post-Phase 3)
+
+1. **Custom Domain HTTPS & Headscale/DERP Control Plane *(Deferred from Phase 2/3)*:** Support `vpn.yourdomain.com` with automated Let's Encrypt TLS certificates and self-hosted Headscale/DERP coordination replacing the plain WireGuard VPS hub + internal CA when domain infrastructure is desired.
+2. **Local Model Thermal, System Usage & Kill/Unload Controls:** Surface live GPU/CPU temperature (`/sys/class/thermal`, `nvidia-smi` / `rocm-smi`), RAM/VRAM usage, and active runner load in the UI, with a 1-click switch to unload local model weights or stop the local inference daemon cleanly.
+3. **Custom User-Defined Role Workflows & Typed Handoffs:** Extend Workflow Studio and `.worktree-relay.toml` so users can define arbitrary roles, prompts/responsibilities, and directed handoff chains (e.g., **Senior Architect** [spec analysis → architecture & tech-stack handoff] → **Peer Architect Reviewer** → **Senior Developer** [solution check, implementation plan & task breakdown] → **Junior Developer** [task execution, tests & final handoff]).
+4. **Human-Friendly Review UX & Open-Source Offline TTS:** Upgrade human-in-the-loop approval/review screens with plain-English change digests, interactive plan reading, and optional offline Text-to-Speech playback powered by open-source local engines ([`rhasspy/piper`](https://github.com/rhasspy/piper) or [`hexgrad/kokoro`](https://github.com/hexgrad/kokoro)).
+5. **Spec-Driven Open-Source Ecosystem Integration (`spec-kit` & Peers):** Evaluate importing templates, commands, and spec contracts from open-source repositories:
+   * [`github/spec-kit`](https://github.com/github/spec-kit) (`Constitution → Specify → Plan → Tasks → Implement` artifacts: `constitution.md`, `spec.md`, `plan.md`, `tasks.md`).
+   * [`Fission-AI/OpenSpec`](https://github.com/Fission-AI/OpenSpec) (brownfield delta specs).
+   * [`spec-kitty/spec-kitty`](https://github.com/spec-kitty/spec-kitty) (Git worktree-native `spec → plan → tasks` workflow).
+   * [`bmad-code-org/BMAD-METHOD`](https://github.com/bmad-code-org/BMAD-METHOD) (multi-role Agile agent personas such as Architect, PM, Dev, QA).
+6. **Plan Node Verification Using Models:** Automated model-backed verification passes across planned workflow nodes before implementation starts.
+7. **Optimistic Per-Role Model Suggestions:** Recommend suitable models dynamically for each workflow role based on task complexity and cost/tier.
+8. **Token Monitor:** Real-time and per-stage token consumption tracking and reporting across providers and runs.
+9. **Google Elephant-Goldfish Model Integration:** Add support/utilization for Google's Elephant-gold fish model in routing and execution adapters.
+10. **Monthly Model Availability Checks & DB Sync:** Scheduled monthly verification of provider/model availability and deprecation/expiration, updating the persisted model catalog in SQLite.
+11. **Interactive Plan Reader & Review Experience:** Dedicated interactive UI for reading, annotating, and reviewing generated implementation plans step-by-step.
+12. **Security-Related Configuration:** Expanded security posture settings, policy hardening controls, and environment configuration UI.

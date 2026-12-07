@@ -84,6 +84,63 @@ export interface ProjectSummary {
   policy_profile: "standard" | "local_only";
   workflow_names: string[];
   active_thread_count: number;
+  auto_fallback?: boolean;
+}
+
+export interface MatchedFileOwnership {
+  path: string;
+  owners: string[];
+  require_explicit_signoff: boolean;
+  source: string;
+}
+
+export interface OwnerSignoffItem {
+  signoff_id: string;
+  owner_handle: string;
+  device_id: string;
+  snapshot_sha: string;
+  fresh: boolean;
+  note: string;
+  created_at: string;
+}
+
+export interface OwnershipEvaluation {
+  snapshot_sha: string | null;
+  changed_files: string[];
+  matched_files: MatchedFileOwnership[];
+  required_owners: string[];
+  signed_off_owners: string[];
+  missing_owners: string[];
+  signoff_required: boolean;
+  satisfied: boolean;
+  signoffs: OwnerSignoffItem[];
+}
+
+export interface ScreenshotItem {
+  screenshot_id: string;
+  job_id: string;
+  phase: "before" | "after";
+  label: string;
+  snapshot_sha: string;
+  viewport: string;
+  source: string;
+  mime_type: string;
+  image_url: string;
+  fresh: boolean;
+  created_at: string;
+}
+
+export interface ProjectPolicy {
+  policy_profile: "standard" | "local_only";
+  allowed_accounts: string[];
+  free_first: boolean;
+  metered_allowance_usd: number;
+  auto_fallback: boolean;
+  check_commands: string[];
+  codeowners_enabled: boolean;
+  require_codeowners_signoff: boolean;
+  default_owners: string[];
+  protected_patterns: string[];
 }
 
 export type WorkflowNodeType = "start" | "task" | "approval" | "check" | "end";
@@ -160,6 +217,8 @@ export interface ThreadDetailResponse {
   check_results: CheckResultRecord[];
   workflows: WorkflowCollection;
   current_snapshot_sha: string | null;
+  ownership?: OwnershipEvaluation;
+  screenshots?: ScreenshotItem[];
 }
 
 export interface DeviceInfo {

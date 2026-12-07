@@ -23,6 +23,7 @@ from relay_py.config import RelaySettings
 from relay_py.db.repository import ConflictError, NotFoundError, RelayRepository
 from relay_py.engine.orchestrator import CredentialResolver, EventBus, JobOrchestrator
 from relay_py.engine.projects import ProjectError
+from relay_py.engine.screenshots import ScreenshotError
 from relay_py.engine.skills import SkillPolicyError
 from relay_py.engine.state_machine import JobStateMachine
 from relay_py.engine.supervisor_client import SupervisorPort, UnixSupervisorClient
@@ -125,6 +126,7 @@ def create_app(
     @app_instance.exception_handler(NoEligibleRouteError)
     @app_instance.exception_handler(PolicyError)
     @app_instance.exception_handler(ProjectError)
+    @app_instance.exception_handler(ScreenshotError)
     @app_instance.exception_handler(WorktreeError)
     @app_instance.exception_handler(ValueError)
     async def _handle_bad_request(_req: Request, exc: Exception) -> JSONResponse:

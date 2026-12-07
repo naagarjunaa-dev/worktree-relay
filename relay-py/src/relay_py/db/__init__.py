@@ -8,8 +8,10 @@ from relay_py.db.repository import (
     EventRecord,
     JobRecord,
     NotFoundError,
+    OwnerSignoffRecord,
     PlanRevisionRecord,
     RelayRepository,
+    ScreenshotRecord,
 )
 
 __all__ = [
@@ -22,6 +24,8 @@ __all__ = [
     "EventRecord",
     "JobRecord",
     "NotFoundError",
+    "OwnerSignoffRecord",
     "PlanRevisionRecord",
     "RelayRepository",
+    "ScreenshotRecord",
 ]

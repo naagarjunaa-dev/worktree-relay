@@ -18,6 +18,10 @@ from relay_py.api.deps import (
 from relay_py.api.routes_projects import _resolve_project_dir
 from relay_py.db.repository import DeviceRecord
 from relay_py.engine.orchestrator import detect_bug_intent
+from relay_py.engine.ownership import (
+    evaluate_job_ownership,
+    serialize_ownership_payload,
+)
 from relay_py.engine.projects import load_workflows
 from relay_py.engine.worktree import (
     compute_snapshot_sha,
@@ -66,6 +70,7 @@ class MergeThreadRequest(BaseModel):
     target_branch: str | None = None
     commit_message: str = "Apply Worktree Relay thread changes"
     allow_without_checks: bool = False
+    allow_without_ownership: bool = False
     archive_worktree: bool = False
 
 
@@ -167,6 +172,12 @@ async def get_thread_detail(
     workflows = load_workflows(Path(thread.project_path))
     wt_path = Path(job.worktree_path)
     snap = await asyncio.to_thread(compute_snapshot_sha, wt_path) if wt_path.is_dir() else None
+    ownership_ev, _, signoffs = await evaluate_job_ownership(
+        repo=container.repo,
+        job_id=job.job_id,
+        personal_config_path=container.settings.personal_config_path,
+    )
+    shots = await container.repo.list_screenshots(job.job_id)
     return {
         "thread": asdict(thread),
         "job": asdict(job),
@@ -176,6 +187,17 @@ async def get_thread_detail(
         "check_results": [asdict(c) for c in checks],
         "workflows": workflows.model_dump(),
         "current_snapshot_sha": snap,
+        "ownership": serialize_ownership_payload(
+            ownership_ev, snapshot_sha=snap, signoffs=signoffs
+        ),
+        "screenshots": [
+            {
+                **asdict(s),
+                "fresh": snap is not None and s.snapshot_sha == snap,
+                "image_url": f"/api/jobs/{job.job_id}/screenshots/{s.screenshot_id}/image",
+            }
+            for s in shots
+        ],
     }
 
 
@@ -329,6 +351,20 @@ async def merge_thread(
         job = await container.repo.get_job(thread.job_id)
         if not body.allow_without_checks and job.status not in {"READY_FOR_PR", "COMPLETED"}:
             await container.state_machine._assert_snapshot_check_fresh(job)
+        if not body.allow_without_ownership:
+            ev, _snap, _signoffs = await evaluate_job_ownership(
+                repo=container.repo,
+                job_id=job.job_id,
+                personal_config_path=container.settings.personal_config_path,
+            )
+            if not ev.satisfied:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Owner sign-off required before merge for: "
+                        + ", ".join(ev.missing_owners or ev.required_owners)
+                    ),
+                )
 
         receipt = await asyncio.to_thread(
             merge_worktree_to_branch,
